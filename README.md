@@ -620,9 +620,9 @@ python scripts/daily_analysis.py --date 2026-10-13 --force --email        # 指�
 
 > 每只基金默认串行分析（deep 模式实测峰值内存约 500 MB）。`--jobs 2`/`--jobs 3` 让多只基金并行，墙钟时间接近线性下降（单只分析的耗时几乎全是在等 LLM 生成长文本，彼此独立）；2 GB 内存以下的机器请保持 `--jobs 1`，或套一层 `systemd-run --scope -p MemoryMax=`。
 
-### 盘中涨跌快照（工作日 14:30）
+### 盘中涨跌快照（工作日 14:45）
 
-`scripts/intraday_snapshot.py` 在工作日 14:30 取一次「今日涨跌」，发一封**只有一张表**的短邮件（加 `--email`）；邮件是 `multipart/alternative`：HTML 版是真表格（涨红跌绿，QQ/网易/Outlook 都按表格渲染）+ 等宽对齐的纯文本兜底（纯文本版靠空格对齐，用比例字体的客户端会散架，所以 HTML 才是主路径）。同时把同样内容落盘到 `local_data/intraday/<日期>_<时分>.txt` 便于事后核对当时看到的是什么。
+`scripts/intraday_snapshot.py` 在工作日 14:45 取一次「今日涨跌」，发一封**只有一张表**的短邮件（加 `--email`）；邮件是 `multipart/alternative`：HTML 版是真表格（涨红跌绿，QQ/网易/Outlook 都按表格渲染）+ 等宽对齐的纯文本兜底（纯文本版靠空格对齐，用比例字体的客户端会散架，所以 HTML 才是主路径）。同时把同样内容落盘到 `local_data/intraday/<日期>_<时分>.txt` 便于事后核对当时看到的是什么。
 
 ```bash
 python scripts/intraday_snapshot.py --email          # 取行情 + 发邮件
@@ -636,7 +636,7 @@ python scripts/intraday_snapshot.py --force --email  # 忽略交易日检查
 |------|---------------|------|
 | 场内 ETF / LOF（如 161725 白酒基金） | 新浪实时成交价涨跌幅 | **真实值** |
 | 场外指数联接（110020 / 012761 / 012734） | 跟踪指数或对应场内 ETF 的实时涨跌 | 标注「指数参考」，**不是**当日净值涨跌幅 |
-| QDII（000834 纳指100 / 017641 标普500） | 美股指数最近一次收盘涨跌 | 14:30 时美股未开盘，标注美股收盘时间 |
+| QDII（000834 纳指100 / 017641 标普500） | 美股指数最近一次收盘涨跌 | 此时美股未开盘，标注美股收盘时间 |
 
 场外基金**没有官方盘中净值**：天天基金 `fundgz` 接口已 404、东财 `FundMNFInfo` 的 `GSZ/GSZZL` 全为 `null`、估算列表返回「暂无数据」。所以脚本不假装给净值，只给参考口径并在正文里写明。
 
@@ -645,7 +645,7 @@ python scripts/intraday_snapshot.py --force --email  # 忽略交易日检查
 - 交易日历取不到时按「工作日就跑」处理（一条快照很便宜，漏一天比多跑一次更糟）；周末与非交易日直接跳过。
 
 ```cron
-30 14 * * 1-5 cd /home/admin/index-fund-advisor && .venv/bin/python scripts/intraday_snapshot.py --email >> local_data/intraday.log 2>&1
+45 14 * * 1-5 cd /home/admin/index-fund-advisor && .venv/bin/python scripts/intraday_snapshot.py --email >> local_data/intraday.log 2>&1
 ```
 
 退出码：`0` 正常（含非交易日/周末跳过）；`1` 取不到任何行情、或邮件发送失败。

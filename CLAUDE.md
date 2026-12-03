@@ -24,7 +24,7 @@ ifa tools                                # 列出全部数据工具与参数（3
 ifa tool get_index_valuation -p index_name=沪深300   # 直接调用一个数据工具
 ifa skill                                # 把内置 skill 安装到用户级目录（任意项目可用）
 python scripts/daily_analysis.py --email  # 批量分析 + 邮件（正文只放重点，完整报告作 .md 附件；cron 定时用；--mode deep_simple 跳过辩论；--jobs 2/3 并行多只基金）
-python scripts/intraday_snapshot.py --email  # 工作日 14:30 盘中涨跌快照（场内真实价 + 场外/ QDII 用跟踪指数或美股收盘参考，见 README）
+python scripts/intraday_snapshot.py --email  # 工作日 14:45 盘中涨跌快照（场内真实价 + 场外/ QDII 用跟踪指数或美股收盘参考，见 README）
 python scripts/settle_ratings.py     # 用已有分析日志结算评级（零重跑、不调 LLM；A/B 对照生效 vs 原始评级）
 
 # Web 界面

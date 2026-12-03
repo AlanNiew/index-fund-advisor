@@ -1,0 +1,11 @@
+# 本地缓存/构建产物
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+
+# 真实凭据：只提交 .env.example
+.env

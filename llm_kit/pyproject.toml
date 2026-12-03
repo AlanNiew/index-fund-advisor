@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "llm-kit"
+version = "0.1.0"
+description = "Reusable LLM calling layer: 12 providers, tiered timeouts, single-layer retries, OpenCode Go fixes"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+keywords = ["llm", "openai", "opencode", "langchain", "retry", "multi-provider"]
+
+# 只装必需依赖：OpenAI 兼容协议覆盖了绝大多数提供方。
+# Anthropic / Google 的集成包体积大且少用，做成 extras（见下）。
+dependencies = [
+    "langchain-core>=0.3.81,<2",
+    "langchain-openai>=0.3.23,<2",
+    "openai>=2.26,<3",
+    "python-dotenv>=1.0",
+]
+
+[project.optional-dependencies]
+anthropic = ["langchain-anthropic>=0.3.15,<2"]
+google = ["langchain-google-genai>=2.1.5,<3"]
+all = [
+    "langchain-anthropic>=0.3.15,<2",
+    "langchain-google-genai>=2.1.5,<3",
+]
+dev = ["pytest>=8.0", "ruff>=0.11"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["llmkit*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = ["E501", "E402"]

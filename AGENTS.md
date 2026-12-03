@@ -29,7 +29,8 @@ ifa backtest 510300                    # buy-and-hold backtest, no LLM
 ifa tools                              # list all 39 data tools + params (generated)
 ifa tool get_index_valuation -p index_name=沪深300   # call one data tool directly
 ifa skill                              # install the bundled skill to ~/.claude/skills
-python scripts/daily_analysis.py --email   # daily batch + summary email (HTML with the report rendered + plain-text fallback) + .md report attachment (cron); --mode deep_simple skips debate; --jobs 2/3 analyzes funds in parallel
+python scripts/daily_analysis.py --email   # daily batch + key-points email (HTML + plain-text) + .md report attachments (cron); --mode deep_simple skips debate; --jobs 2/3 analyzes funds in parallel
+python scripts/intraday_snapshot.py --email # 14:30 intraday change snapshot (exchange-traded = real quote; OTC/QDII = tracked-index or US-close proxy, labelled); stdlib only
 python scripts/settle_ratings.py    # settle logged ratings against later prices (no LLM, no re-run; A/B effective vs raw rating)
 # Global install, no clone needed: uv tool install --from git+https://github.com/AlanNiew/index-fund-advisor.git index-fund-advisor
 ifa-web                           # Streamlit (http://localhost:8501)

@@ -608,17 +608,47 @@ python scripts/daily_analysis.py --date 2026-10-13 --force --email        # 指�
 - **评级结算（可选周任务）**：`settle_ratings.py` 读已有分析日志算事后收益，与每日邮件互不依赖：
 
   ```cron
-  0 9 * * 6 cd /home/alan/index-fund-advisor && .venv/bin/python scripts/settle_ratings.py >> local_data/settle.log 2>&1
+  0 9 * * 6 cd /home/admin/index-fund-advisor && .venv/bin/python scripts/settle_ratings.py >> local_data/settle.log 2>&1
   ```
 
 - **日涨跌兜底**：ETF 的日涨跌优先取场内行情表的「增长率」；还没发布时回退东财日线（`fund_etf_hist_em`），仍失败再回退新浪日线（`fund_etf_hist_sina`，用最近两个交易日收盘价算涨跌幅）—— 东财 `push2his` 在部分网络下会持续 `RemoteDisconnected`，换源兜底好过让这一列长期空着。
 - **服务器 cron**（工作日 08:00，分析前一交易日 —— 前一交易日的净值此时已公布）：
 
 ```cron
-0 8 * * 1-5 cd /home/alan/index-fund-advisor && .venv/bin/python scripts/daily_analysis.py --email --jobs 2 >> local_data/daily_analysis.log 2>&1
+0 8 * * 1-5 cd /home/admin/index-fund-advisor && .venv/bin/python scripts/daily_analysis.py --email --jobs 2 >> local_data/daily_analysis.log 2>&1
 ```
 
 > 每只基金默认串行分析（deep 模式实测峰值内存约 500 MB）。`--jobs 2`/`--jobs 3` 让多只基金并行，墙钟时间接近线性下降（单只分析的耗时几乎全是在等 LLM 生成长文本，彼此独立）；2 GB 内存以下的机器请保持 `--jobs 1`，或套一层 `systemd-run --scope -p MemoryMax=`。
+
+### 盘中涨跌快照（工作日 14:30）
+
+`scripts/intraday_snapshot.py` 在工作日 14:30 取一次「今日涨跌」，发一封**只有一张表**的短邮件（加 `--email`），同时把同样内容落盘到 `local_data/intraday/<日期>_<时分>.txt` 便于事后核对当时看到的是什么。
+
+```bash
+python scripts/intraday_snapshot.py --email          # 取行情 + 发邮件
+python scripts/intraday_snapshot.py                  # 只打印并落盘
+python scripts/intraday_snapshot.py --force --email  # 忽略交易日检查
+```
+
+口径（2026-12 实测，没有更好的选择）：
+
+| 品种 | 上表显示的数据 | 说明 |
+|------|---------------|------|
+| 场内 ETF / LOF（如 161725 白酒基金） | 新浪实时成交价涨跌幅 | **真实值** |
+| 场外指数联接（110020 / 012761 / 012734） | 跟踪指数或对应场内 ETF 的实时涨跌 | 标注「指数参考」，**不是**当日净值涨跌幅 |
+| QDII（000834 纳指100 / 017641 标普500） | 美股指数最近一次收盘涨跌 | 14:30 时美股未开盘，标注美股收盘时间 |
+
+场外基金**没有官方盘中净值**：天天基金 `fundgz` 接口已 404、东财 `FundMNFInfo` 的 `GSZ/GSZZL` 全为 `null`、估算列表返回「暂无数据」。所以脚本不假装给净值，只给参考口径并在正文里写明。
+
+- 数据源只有新浪行情 `hq.sinajs.cn`（GBK + 需 Referer），一次批量请求；基金中文名走东财 `FundMNFInfo`，取不到就退化显示代码，不影响涨跌幅。
+- 基金代码 → 行情代码的映射在脚本顶部的 `INDEX_PROXIES`；换持仓只改这张表。未登记的代码会按场内品种自动试沪/深前缀，取不到显示「无盘中数据」而不是 0。
+- 交易日历取不到时按「工作日就跑」处理（一条快照很便宜，漏一天比多跑一次更糟）；周末与非交易日直接跳过。
+
+```cron
+30 14 * * 1-5 cd /home/admin/index-fund-advisor && .venv/bin/python scripts/intraday_snapshot.py --email >> local_data/intraday.log 2>&1
+```
+
+退出码：`0` 正常（含非交易日/周末跳过）；`1` 取不到任何行情、或邮件发送失败。
 
 ### 为什么慢、慢在哪
 
@@ -650,7 +680,7 @@ ruff format .
 # 类型检查
 mypy src
 
-# 测试（1060 个测试，覆盖 42 个模块）
+# 测试（1073 个测试，覆盖 43 个模块）
 pytest
 pytest tests/test_core.py::TestBacktestEngine::test_max_drawdown   # 单个测试
 pytest -x                                                          # 遇到第一个失败即停
@@ -722,7 +752,7 @@ index-fund-advisor/
 │   └── default_config.py     # 默认配置 + 运行时构建
 ├── web/                      # Streamlit 多页应用
 ├── api/                      # FastAPI 异步任务 + 鉴权
-├── tests/                    # 1060 个测试（42 个模块）
+├── tests/                    # 1073 个测试（43 个模块）
 ├── scripts/                  # 每日分析（含 --email 定时邮件报告）+ 评级验证 + 评级结算脚本
 ├── release/                  # 轻量打包脚手架（assemble.py 带闭包自检，未发布到 PyPI）
 ├── pyproject.toml

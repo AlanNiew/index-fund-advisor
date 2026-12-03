@@ -24,6 +24,7 @@ ifa tools                                # 列出全部数据工具与参数（3
 ifa tool get_index_valuation -p index_name=沪深300   # 直接调用一个数据工具
 ifa skill                                # 把内置 skill 安装到用户级目录（任意项目可用）
 python scripts/daily_analysis.py --email  # 批量分析 + 邮件（正文只放重点，完整报告作 .md 附件；cron 定时用；--mode deep_simple 跳过辩论；--jobs 2/3 并行多只基金）
+python scripts/intraday_snapshot.py --email  # 工作日 14:30 盘中涨跌快照（场内真实价 + 场外/ QDII 用跟踪指数或美股收盘参考，见 README）
 python scripts/settle_ratings.py     # 用已有分析日志结算评级（零重跑、不调 LLM；A/B 对照生效 vs 原始评级）
 
 # Web 界面
@@ -36,7 +37,7 @@ uvicorn api.main:app --host 0.0.0.0 --port 8000
 ruff check .          # lint
 ruff format .         # 格式化
 mypy src              # 类型检查
-pytest                # 全部测试（1060 个，覆盖 42 个模块）
+pytest                # 全部测试（1073 个，覆盖 43 个模块）
 pytest tests/test_core.py::TestBacktestEngine::test_max_drawdown   # 运行单个测试
 pytest -x             # 遇到第一个失败即停止
 ```
@@ -220,5 +221,5 @@ CLI / Web / API 三个接口层共用四个函数：
 - 内部语言为英文（辩论 Agent 始终用英文以确保推理质量），最终输出由配置决定（默认中文）
 - Ruff 规则：忽略 E501（行长度）、F403/F405（星号导入）、E402（模块级导入顺序）
 - `isort.known-first-party`：`["ifa", "api", "web"]`
-- 测试：1060 个测试覆盖 42 个模块（数据层 `test_public_fund_data.py` / `test_index_fund_data.py` / `test_macro_data.py`、图与状态 `test_core.py` / `test_advisor_graph.py`、接口 `test_api_and_thread_safety.py`、回测与验证 `test_backtest_fees.py` / `test_rating_stats.py` / `test_benchmarks.py` / `test_rating_validator.py`、组合 `test_portfolio_weights.py` / `test_portfolio_analytics.py`、通知 `test_notify_email.py`、决策稳定化 `test_rating_stability.py` / 结算 `test_settlement.py` 等）
+- 测试：1073 个测试覆盖 43 个模块（数据层 `test_public_fund_data.py` / `test_index_fund_data.py` / `test_macro_data.py`、图与状态 `test_core.py` / `test_advisor_graph.py`、接口 `test_api_and_thread_safety.py`、回测与验证 `test_backtest_fees.py` / `test_rating_stats.py` / `test_benchmarks.py` / `test_rating_validator.py`、组合 `test_portfolio_weights.py` / `test_portfolio_analytics.py`、通知 `test_notify_email.py`、决策稳定化 `test_rating_stability.py` / 结算 `test_settlement.py` 等）
 - 优化路线图见 `TODO.md`：第一~三轮（P0–P3 / S1–S7 / R1–R7）已完成；第四轮「判断质量」P-A（评级稳定化）、P-B（评级结算）已完成，P-C/P-D/P-E 待做

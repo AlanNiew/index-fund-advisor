@@ -680,7 +680,7 @@ ruff format .
 # 类型检查
 mypy src
 
-# 测试（1073 个测试，覆盖 43 个模块）
+# 测试（1074 个测试，覆盖 43 个模块）
 pytest
 pytest tests/test_core.py::TestBacktestEngine::test_max_drawdown   # 单个测试
 pytest -x                                                          # 遇到第一个失败即停
@@ -752,7 +752,7 @@ index-fund-advisor/
 │   └── default_config.py     # 默认配置 + 运行时构建
 ├── web/                      # Streamlit 多页应用
 ├── api/                      # FastAPI 异步任务 + 鉴权
-├── tests/                    # 1073 个测试（43 个模块）
+├── tests/                    # 1074 个测试（43 个模块）
 ├── scripts/                  # 每日分析（含 --email 定时邮件报告）+ 评级验证 + 评级结算脚本
 ├── release/                  # 轻量打包脚手架（assemble.py 带闭包自检，未发布到 PyPI）
 ├── pyproject.toml

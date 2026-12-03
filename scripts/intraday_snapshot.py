@@ -365,6 +365,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+
+    # 必须显式加载 .env（与 CLI / 其它脚本一致）：cron 的 CWD 不是仓库根时，
+    # 光靠 build_runtime_config() 读不到 IFA_SMTP_* —— 不发信还静默成功。
+    from ifa.env_loader import load_env_files
+
+    load_env_files()
+
     if not is_trading_session_today(force=args.force):
         logger.info("今天不是交易日，跳过盘中快照")
         return 0

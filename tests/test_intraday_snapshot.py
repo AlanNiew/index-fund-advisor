@@ -147,3 +147,11 @@ class TestGuards:
         monkeypatch.setattr("ifa.default_config.build_runtime_config", lambda: {})
         with pytest.raises(EmailConfigError):
             snap.send_snapshot_email("主题", "正文")
+
+    def test_main_loads_dotenv_before_anything_else(self, snap, monkeypatch):
+        """cron 的 CWD 不在仓库根时，必须显式 load_env_files() 才读得到 IFA_SMTP_*。"""
+        calls: list[int] = []
+        monkeypatch.setattr("ifa.env_loader.load_env_files", lambda: calls.append(1))
+        monkeypatch.setattr(snap, "is_trading_session_today", lambda force=False: False)
+        assert snap.main(["--email"]) == 0
+        assert calls == [1]

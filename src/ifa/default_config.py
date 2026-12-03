@@ -79,6 +79,15 @@ DEFAULT_LLM_TIMEOUT = 120
 DEFAULT_DEEP_TIMEOUT = 180
 DEFAULT_LLM_MAX_RETRIES = 2
 
+# OpenAI SDK 自身的重试次数（下层）。
+# 为什么默认 0：ChatOpenAI 不传 max_retries 时，openai SDK 默认会重试 2 次
+# （超时 / 连接错误 / 429 / 5xx 都算）。这层『悄悄的重试』与
+# `invoke_llm_safely()` 的 2 次指数退避**相乘**，单个挂死请求最坏变成
+# 3 × 3 = 9 次尝试：120 秒超时下就是 18 分钟，一只基金的时间预算被一次
+# 抖动吃光——这是 2000+ 秒日报里最不可预测的那部分尾部延迟。
+# 设 0 后重试层只剩 `invoke_llm_safely()` 一层，最坏 3 次尝试、可观测。
+DEFAULT_LLM_SDK_MAX_RETRIES = 0
+
 DEFAULT_CONFIG = {
     "project_dir": PROJECT_DIR,
     "results_dir": os.getenv("IFA_RESULTS_DIR", os.path.join(PROJECT_DIR, "results")),
@@ -138,6 +147,8 @@ DEFAULT_CONFIG = {
     "timeout": DEFAULT_LLM_TIMEOUT,
     "deep_timeout": DEFAULT_DEEP_TIMEOUT,
     "llm_max_retries": DEFAULT_LLM_MAX_RETRIES,
+    # 下层 SDK 重试；与 llm_max_retries 是相乘关系，默认关闭（见常量注释）
+    "llm_sdk_max_retries": DEFAULT_LLM_SDK_MAX_RETRIES,
     # ── 数据供应商配置 ──
     "data_vendors": {
         "etf_index_apis": "akshare",
@@ -179,6 +190,7 @@ _ENV_OVERRIDES: tuple[tuple[str, str], ...] = (
     ("IFA_TIMEOUT", "timeout"),
     ("IFA_DEEP_TIMEOUT", "deep_timeout"),
     ("IFA_LLM_MAX_RETRIES", "llm_max_retries"),
+    ("IFA_LLM_SDK_MAX_RETRIES", "llm_sdk_max_retries"),
     ("IFA_ENABLE_DEBATE", "enable_debate"),
     ("IFA_RATING_STABILITY", "rating_stability_enabled"),
     ("IFA_RATING_CONFIRM_RUNS", "rating_stability_confirm_runs"),
@@ -197,6 +209,7 @@ _INT_KEYS = {
     "timeout",
     "deep_timeout",
     "llm_max_retries",
+    "llm_sdk_max_retries",
     "max_debate_rounds",
     "max_risk_discuss_rounds",
     "max_recur_limit",
@@ -313,6 +326,12 @@ def validate_config(config: dict) -> None:
         not isinstance(max_retries, int) or isinstance(max_retries, bool) or max_retries < 0
     ):
         errors.append(f"llm_max_retries 必须 >= 0 的整数，当前值: {max_retries}")
+
+    sdk_max_retries = config.get("llm_sdk_max_retries")
+    if sdk_max_retries is not None and (
+        not isinstance(sdk_max_retries, int) or isinstance(sdk_max_retries, bool) or sdk_max_retries < 0
+    ):
+        errors.append(f"llm_sdk_max_retries 必须 >= 0 的整数，当前值: {sdk_max_retries}")
 
     provider = config.get("llm_provider")
     if not provider or not str(provider).strip():

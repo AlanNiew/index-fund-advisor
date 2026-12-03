@@ -22,6 +22,9 @@ RESEARCH_MANAGER_PROMPT = (
     "\n\n"
     "Here is the debate history:\n"
     "{history}\n\n"
+    # 裁决也是中间产物（最终报告会再综合一次），长裁决实测 2800+ token ≈ 58 秒。
+    "Keep the whole response under 450 words: a short summary, the rationale, "
+    "2-3 key risks and the time horizon — no restating the debate verbatim.\n\n"
     "**Machine-readable decision (required):** end your response with exactly these two lines, "
     "each on its own line with nothing else on that line:\n"
     "RATING: <one of STRONG_BUY / BUY / HOLD / UNDERWEIGHT / SELL>\n"
@@ -55,6 +58,8 @@ PORTFOLIO_MANAGER_PROMPT = (
     "**Risk Analysts Debate History:**\n"
     "{history}\n\n"
     "Be decisive and ground every conclusion in specific evidence from the analysts.\n\n"
+    # 同上：组合决策也是中间产物，控制在 500 词以内。
+    "Keep the whole response under 500 words.\n\n"
     "**Machine-readable decision (required):** end your response with exactly these two lines, "
     "each on its own line with nothing else on that line:\n"
     "RATING: <one of STRONG_BUY / BUY / HOLD / UNDERWEIGHT / SELL>\n"

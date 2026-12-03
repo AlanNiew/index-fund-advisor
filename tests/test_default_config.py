@@ -322,6 +322,13 @@ class TestLatencyBudget:
     def test_retry_default(self):
         assert dc.DEFAULT_CONFIG["llm_max_retries"] == dc.DEFAULT_LLM_MAX_RETRIES == 2
 
+    def test_sdk_retry_default_is_zero(self):
+        """SDK 自带重试默认关闭，否则与上层重试相乘（最坏 9 次尝试）。"""
+        assert dc.DEFAULT_CONFIG["llm_sdk_max_retries"] == dc.DEFAULT_LLM_SDK_MAX_RETRIES == 0
+        assert "llm_sdk_max_retries" in dc.CONFIGURABLE_KEYS
+        assert ("IFA_LLM_SDK_MAX_RETRIES", "llm_sdk_max_retries") in dc._ENV_OVERRIDES
+        assert dc._coerce_config_value("llm_sdk_max_retries", "2") == 2
+
     def test_new_keys_are_configurable(self):
         """新增的延迟预算键必须真能被 ifa config / 环境变量覆盖，否则只是摆设。"""
         for key in ("deep_timeout", "llm_max_retries"):

@@ -560,6 +560,7 @@ class AdvisorGraph:
         import logging
         import uuid
 
+        from ifa.observability.llm_metrics import LLMTimingCallback
         from ifa.observability.tracer import end_trace, start_trace
 
         logger = logging.getLogger(__name__)
@@ -573,6 +574,12 @@ class AdvisorGraph:
         state["request_id"] = request_id
         trace = start_trace(request_id, mode, fund_codes)
         trace.start_span("AdvisorGraph.run", "orchestrator")
+
+        # LLM 调用级探针：按节点记录每次模型往返的耗时/重试/token，
+        # 汇总后随 trace 落盘（results/traces/）。没有这层数据时，
+        # 「一次分析 380 秒慢在哪」只能靠猜。
+        llm_metrics = LLMTimingCallback()
+        callbacks = [*self.callbacks, llm_metrics]
 
         first_code = fund_codes.split(",")[0].strip() if fund_codes else ""
         if first_code:
@@ -588,8 +595,7 @@ class AdvisorGraph:
             if on_progress is not None:
                 # ── 流式路径：逐节点报告进度 ──
                 config: dict[str, Any] = {"recursion_limit": self.propagator.max_recur_limit}
-                if self.callbacks:
-                    config["callbacks"] = self.callbacks
+                config["callbacks"] = callbacks
 
                 final_state: dict = state
                 for stream_mode, chunk in graph.stream(state, config=config, stream_mode=["values", "updates"]):
@@ -602,7 +608,7 @@ class AdvisorGraph:
                         final_state = chunk
             else:
                 # ── 原有 invoke 路径，保持不变 ──
-                args = self.propagator.get_graph_args(self.callbacks)
+                args = self.propagator.get_graph_args(callbacks)
                 final_state = graph.invoke(state, **args)
 
             # request_id 兜底:图执行可能返回不含 request_id 的快照,这里确保带回去
@@ -615,6 +621,7 @@ class AdvisorGraph:
             # 即使失败也尝试保存已有状态
             partial_state = {**state, "error": str(e)}
             self.curr_state = partial_state
+            self._attach_llm_metrics(trace, llm_metrics)
             try:
                 self._log_state(partial_state)
             except Exception:
@@ -623,6 +630,7 @@ class AdvisorGraph:
             return partial_state
 
         self.curr_state = final_state
+        self._attach_llm_metrics(trace, llm_metrics)
 
         # ── 提取评级/置信度写入 state（修复 final_rating 从不写入的 bug）──
         # ReportGenerator 只填 final_report，不填 final_rating/final_confidence。
@@ -662,6 +670,22 @@ class AdvisorGraph:
 
         end_trace(output_dir=results_dir)
         return final_state
+
+    @staticmethod
+    def _attach_llm_metrics(trace, metrics) -> None:
+        """把 LLM 调用明细挂到 trace 上并打汇总日志。
+
+        探针自身出问题绝不能影响分析结果，因此整段包 try/except。
+        """
+        try:
+            summary = metrics.log_summary(prefix=f"LLM 耗时[{trace.fund_codes}]")
+        except Exception:
+            summary = {}
+        try:
+            trace.llm_calls = metrics.calls
+            trace.llm_summary = summary
+        except Exception:
+            pass
 
     def _apply_rating_stability(self, final_state: dict, *, stabilize: bool | None = None) -> None:
         """把「当日原始判断」折算成「生效评级」，并写回 state。

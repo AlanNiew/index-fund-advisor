@@ -26,7 +26,12 @@ BULL_RESEARCHER_PROMPT = (
     "Last bear argument: {current_response}\n"
     "Reflections from similar situations: {past_memory_str}\n\n"
     "Use this information to deliver a compelling bull argument, "
-    "refute the bear's concerns, and engage in a dynamic debate."
+    "refute the bear's concerns, and engage in a dynamic debate.\n\n"
+    # 长度约束不是「文风偏好」，而是延迟预算的一部分：这一轮发言的 completion token
+    # 数直接等于墙钟时间（实测 4500+ token ≈ 64 秒/次）。发言随后还会被研究经理与
+    # 报告生成器各总结一次，中间产物写得再长也不进入最终报告。
+    "Keep your entire argument under 350 words. Be dense: lead with the 3-4 strongest "
+    "data-backed points and skip restating the analysis reports."
     "{language_instruction}"
 )
 
@@ -59,6 +64,9 @@ BEAR_RESEARCHER_PROMPT = (
     "Last bull argument: {current_response}\n"
     "Reflections from similar situations: {past_memory_str}\n\n"
     "Use this information to deliver a compelling bear argument, "
-    "refute the bull's claims, and engage in a dynamic debate."
+    "refute the bull's claims, and engage in a dynamic debate.\n\n"
+    # 同 bull：辩论发言是中间产物，长度直接变成秒数（实测 5400+ token ≈ 78 秒）。
+    "Keep your entire argument under 350 words. Be dense: lead with the 3-4 strongest "
+    "data-backed risks and skip restating the analysis reports."
     "{language_instruction}"
 )

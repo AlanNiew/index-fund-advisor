@@ -73,6 +73,12 @@ _FUND_ANALYST_SYSTEM_MESSAGE = (
     "  If the fund tracks one of these indices, you MUST call both valuation tools.\n"
     "  If the fund tracks an unsupported index (e.g. sector index), still call these tools\n"
     "  with the closest broad-market index to provide a market context comparison.\n\n"
+    # 这里的长度约束直接决定整条链的延迟：分析师最终那次「写报告」的 completion token
+    # 实测占单只基金 155 秒中的 114 秒。而它的产物还要被报告生成器再综合一次，
+    # 中间报告写得越长，后面那次调用的输入也越大。
+    "Keep your final Markdown summary under 900 words (约 1300 个汉字，数据表格不计入). "
+    "Lead with conclusions and cite only the numbers that support them; do not paste raw "
+    "tool output or repeat the same figure in several sections.\n\n"
     "Append a Markdown summary table at the end."
 )
 

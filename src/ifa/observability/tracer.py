@@ -68,6 +68,10 @@ class RequestTracer:
         self.created_at = datetime.now().isoformat()
         self.spans: list[TraceSpan] = []
         self._active_span: TraceSpan | None = None
+        # LLM 调用级明细（由 LLMTimingCallback 填充）：节点耗时、token、失败原因。
+        # 只有总时长时无法回答「慢在哪个 Agent」，这是排查 2000+ 秒日报的关键数据。
+        self.llm_calls: list[dict[str, Any]] = []
+        self.llm_summary: dict[str, Any] = {}
 
     def start_span(self, name: str, span_type: str = "agent") -> TraceSpan:
         """开始一个新的追踪段。"""
@@ -104,6 +108,8 @@ class RequestTracer:
             "created_at": self.created_at,
             "total_duration_ms": round(self.total_duration_ms, 1),
             "spans": [s.to_dict() for s in self.spans],
+            "llm_summary": self.llm_summary,
+            "llm_calls": self.llm_calls,
         }
 
     def save(self, output_dir: str = "results") -> str:

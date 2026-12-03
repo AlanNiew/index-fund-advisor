@@ -222,6 +222,11 @@ class OpenAIClient(BaseLLMClient):
             if key in self.kwargs:
                 llm_kwargs[key] = self.kwargs[key]
 
+        # 重试只留一层：未显式配置时关掉 openai SDK 自身的重试。
+        # SDK 默认 max_retries=None（等价于 2 次），会与 invoke_llm_safely() 的
+        # 重试相乘，单个挂死请求最坏 9 次尝试。显式 0 才是真关闭。
+        llm_kwargs.setdefault("max_retries", 0)
+
         # 原生 OpenAI：使用 Responses API，以在不同模型家族间保持一致行为
         # 第三方兼容提供方则继续使用 Chat Completions。
         if self.provider == "openai":

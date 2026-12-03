@@ -1,23 +1,22 @@
 # ifa/notify/email.py
-"""SMTP 邮件通知 —— 把每日分析报告发到指定邮箱。
+"""SMTP 邮件通知 —— 把每日分析的**重点**发到指定邮箱，完整报告走 `.md` 附件。
 
 设计约束（每条都对应本仓库踩过的坑）:
 
-- **只用标准库**（`smtplib` + `email` + 自写的 `markdown.py`）。发信是运维管道，不该为一个
-  通知功能引入第三方依赖，也不该让 wheel 的依赖面变大。
+- **正文只放重点，不搬全文**：邮件是「扫一眼」的载体，收件人在手机上读。正文只有
+  今日要点（评级变动/待确认/负面评级/失败/无估值锚）、评级一览表、指数估值表与失败明细；
+  完整报告（含【智识诚实声明】与全部数据）作为 `.md` 附件 —— 附件才是唯一权威版本。
+  把报告全文塞进正文会让每天同一封信长到几千字，重点反而被淹没。
+- **只用标准库**（`smtplib` + `email`）。发信是运维管道，不该为一个通知功能引入第三方依赖，
+  也不该让 wheel 的依赖面变大。
 - **配了就必须生效**：SMTP 配置缺项时抛 :class:`EmailConfigError` 并列出缺了哪几项，
   而不是静默跳过发信 —— 「tushare 配了却被静默回退到 akshare」是同一种病。
 - **密码优先走环境变量** `IFA_SMTP_PASSWORD`，避免明文落进 `config.json`。
 - **正文同时带 text/plain 与 text/html 两个版本**（`multipart/alternative`）：邮件客户端不渲染
-  Markdown，HTML 版因此由 :mod:`ifa.notify.markdown` 现场渲染（报告本身就是 Markdown），
-  纯文本版是可读的等宽摘要（`_render_table` 按显示宽度补空格，CJK 全角算 2 列）——
-  任何客户端都能读到内容，附件仍是唯一权威版本。
-- **报告全文进不进正文由体积决定**：HTML 正文超过 :data:`MAX_BODY_CHARS` 时显式省略全文并指向
-  `.md` 附件 —— 省略必须写出来，不能让收件人以为报告只有摘要。
+  Markdown，HTML 版因此由本模块手写表格（不用 Markdown 渲染器，正文里本来就没有 Markdown）；
+  纯文本版是可读的等宽摘要（`_render_table` 按显示宽度补空格，CJK 全角算 2 列）。
 - **附件缺失不影响正文**：附件文件读不到只记 warning，不中断发信。
-
-为什么 HTML 自己渲染而不引入 `markdown`：见 :mod:`ifa.notify.markdown` 顶部说明（依赖面 +
-`tests/test_dependency_declarations.py` 门禁 + requirements.lock 的一致性要求）。
+- **正文有硬上限**（:data:`MAX_BODY_CHARS`）：正常情况远达不到，但防御性截断仍保留并显式标注。
 """
 
 from __future__ import annotations
@@ -35,8 +34,6 @@ from datetime import datetime
 from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
-
-from .markdown import render_markdown
 
 logger = logging.getLogger(__name__)
 
@@ -236,26 +233,6 @@ def _render_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     return "\n".join(lines)
 
 
-def _short_date(value: Any) -> str:
-    """2026-10-13 → 10-13（年份已经写在标题里）。"""
-    text = str(value or "").strip()
-    if len(text) >= 10 and text[4] == "-" and text[7] == "-":
-        return text[5:10]
-    return text or "-"
-
-
-def _format_nav(value: Any, nav_date: Any) -> str:
-    """基金净值保留 4 位小数，并带上净值日期 —— 净值是哪天的必须写清楚。"""
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return "-"
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return "-"
-    date_text = _short_date(nav_date)
-    return f"{number:.4f}（{date_text}）" if date_text != "-" else f"{number:.4f}"
-
-
 def _format_change(value: Any) -> str:
     """日涨跌幅带符号；缺失显示 '-'。"""
     if value is None or (isinstance(value, float) and math.isnan(value)):
@@ -267,12 +244,16 @@ def _format_change(value: Any) -> str:
     return f"{number:+.2f}%"
 
 
-def _fund_info_rows(
+def _rating_rows(
     results: Sequence[Mapping[str, Any]],
     fund_snapshots: Mapping[str, Mapping[str, Any]],
 ) -> tuple[list[str], list[list[str]]]:
-    """核心参数表的表头与数据行（纯文本 / HTML 两个渲染器共用同一份数据）。"""
-    headers = ["基金代码", "基金名称", "净值(日期)", "日涨跌", "评级", "置信度", "稳定性", "耗时", "状态"]
+    """评级一览表的表头与数据行（纯文本 / HTML 两个渲染器共用同一份数据）。
+
+    只留「一眼要拍板」的列：代码 / 名称 / 评级 / 置信度 / 稳定性 / 日涨跌。
+    净值、耗时、状态都不进正文 —— 净值每天几乎不变、耗时与收件人无关、失败单列一节。
+    """
+    headers = ["基金代码", "基金名称", "评级", "置信度", "稳定性", "日涨跌"]
     rows: list[list[str]] = []
     for result in results:
         code = str(result.get("fund_code", ""))
@@ -281,89 +262,141 @@ def _fund_info_rows(
             [
                 code,
                 str(snapshot.get("name") or "-"),
-                _format_nav(snapshot.get("nav"), snapshot.get("nav_date")),
-                _format_change(snapshot.get("change_pct")),
                 str(result.get("rating", "N/A")),
                 str(result.get("confidence", "N/A")),
                 _stability_label(result),
-                f"{float(result.get('elapsed') or 0):.1f}s",
-                "失败" if result.get("error") else "成功",
+                _format_change(snapshot.get("change_pct")),
             ]
         )
     return headers, rows
 
 
 def _stability_label(result: Mapping[str, Any]) -> str:
-    """表格里的稳定性短标签；没有稳定化信息时留空而不是编一个「正常」。"""
+    """表格里的稳定性**短标签**（完整说明在「今日要点」里）。
+
+    长标签（如「维持 HOLD（原始 UNDERWEIGHT，待确认 1/2）」）会把表格撑到手机屏
+    放不下，所以这里只留判定结果；需要细节时看要点小节。
+    """
     stability = result.get("stability") or {}
     if not isinstance(stability, Mapping):
         return ""
-    return str(stability.get("label") or "")
+    status = str(stability.get("status") or "")
+    if not status or status in {"disabled", "skipped"}:
+        return ""
+    if status == "unchanged":
+        return "维持"
+    if status == "initial":
+        return "首次"
+    if status == "invalid":
+        return "评级缺失"
+
+    previous = str(stability.get("previous_rating") or "-")
+    raw = str(stability.get("raw_rating") or "")
+    if status == "pending":
+        pending = stability.get("pending_days")
+        confirm = stability.get("confirm_runs")
+        if isinstance(pending, int) and isinstance(confirm, int):
+            return f"待确认 {pending}/{confirm}"
+        return "待确认"
+    if status == "confirmed":
+        return f"变更 {previous}→{raw}" if raw else "已确认"
+    if status == "red_line":
+        return f"红线 {previous}→{raw}" if raw else "红线"
+    return str(stability.get("label") or status)
 
 
-def _stability_lines(results: Sequence[Mapping[str, Any]]) -> list[str]:
-    """「评级稳定性」小节：生效 vs 原始 + 本次是否触发生效。
+def _rating_table(
+    results: Sequence[Mapping[str, Any]],
+    fund_snapshots: Mapping[str, Mapping[str, Any]],
+) -> str:
+    """评级一览（纯文本）。"""
+    headers, rows = _rating_rows(results, fund_snapshots)
+    return _render_table(headers, rows)
 
-    稳定的定义是「单次判断不直接生效」，所以收件人必须能看到原始判断，
-    否则「评级一直没变」会被误读成「模型一直这么看」。
-    未做稳定化（disabled / 多基金跳过）时不产生噪音。
+
+def _key_point_lines(
+    results: Sequence[Mapping[str, Any]],
+    fund_metrics: Mapping[str, Mapping[str, Any]],
+) -> list[str]:
+    """「今日要点」—— 只列需要人看一眼的东西，没有就明说「无变动」。
+
+    收件人真正要判断的是「今天和昨天比有什么不同」：评级是否真的变更（而不是被
+    debounce 挡下的原始判断）、哪些还在待确认、有没有负面评级、有没有失败与无估值锚。
+    每只基金一行「维持不变」是噪音，这里不列 —— 表格里已经能看到。
     """
-    lines: list[str] = []
+    changes: list[str] = []
+    pending: list[str] = []
+    negatives: list[str] = []
+    failures: list[str] = []
+    initial = 0
     for result in results:
+        code = str(result.get("fund_code") or "")
+        if result.get("error"):
+            failures.append(code)
+            continue
+        rating = str(result.get("rating") or "")
+        if rating in {"SELL", "UNDERWEIGHT"}:
+            negatives.append(f"{code} {rating}")
         stability = result.get("stability") or {}
         if not isinstance(stability, Mapping):
             continue
         status = str(stability.get("status") or "")
-        if not status or status in {"disabled", "skipped"}:
-            continue
-        code = str(result.get("fund_code", ""))
-        effective = str(stability.get("effective_rating") or result.get("rating") or "N/A")
-        raw_rating = str(stability.get("raw_rating") or result.get("rating_raw") or effective)
         label = str(stability.get("label") or "")
-        if raw_rating != effective:
-            lines.append(f"- {code}: 生效 {effective}（原始 {raw_rating}）— {label}")
-        else:
-            lines.append(f"- {code}: {effective} — {label}")
+        if status in {"confirmed", "red_line"}:
+            changes.append(f"{code}: {label or status}")
+        elif status == "pending":
+            pending.append(f"{code}: {label or status}")
+        elif status == "initial":
+            initial += 1
+
+    lines: list[str] = []
+    if failures:
+        lines.append("失败: " + "、".join(failures) + "（明细见下）")
+    if changes:
+        lines.append("评级变动: " + "；".join(changes))
+    if pending:
+        lines.append("待确认: " + "；".join(pending))
+    if negatives:
+        lines.append("负面评级: " + "、".join(negatives))
+    # 只在「确实有一张估值表」时才标注锚缺失：全部基金都认不出指数时，
+    # 正文里既没有估值表、再逐只点名「未识别」也只是噪音（报告里会写）。
+    if _valuation_rows(results, fund_metrics) is not None:
+        anchor_note = _valuation_anchor_note(results, fund_metrics)
+        if anchor_note:
+            lines.append(anchor_note)
+    if not lines:
+        lines.append("本次为首次记录（无历史可比），评级见下表。" if initial else "本次无评级变动、无失败。")
     return lines
-
-
-def _fund_info_table(
-    results: Sequence[Mapping[str, Any]],
-    fund_snapshots: Mapping[str, Mapping[str, Any]],
-) -> str:
-    """核心参数表（纯文本）：名称 / 净值(日期) / 日涨跌 + 评级 / 置信度 / 耗时 / 状态。"""
-    headers, rows = _fund_info_rows(results, fund_snapshots)
-    return _render_table(headers, rows)
 
 
 def _valuation_rows(
     results: Sequence[Mapping[str, Any]],
     fund_metrics: Mapping[str, Mapping[str, Any]],
 ) -> tuple[list[str], list[list[str]]] | None:
-    """指数估值表的表头与数据行；认不出跟踪指数的基金整行跳过 —— 不猜指数，免得张冠李戴。"""
-    rows: list[list[str]] = []
+    """指数估值表的表头与数据行。
+
+    按**跟踪指数**去重：多只基金跟同一指数时数字完全一样，重复占行只会把表撑长。
+    认不出跟踪指数的基金整行跳过 —— 不猜指数，免得张冠李戴。
+    """
+    seen: dict[str, list[str]] = {}
     for result in results:
         code = str(result.get("fund_code", ""))
         metrics = fund_metrics.get(code) or {}
         index_name = str(metrics.get("index_name") or "").strip()
-        if not index_name:
+        if not index_name or index_name in seen:
             continue
-        rows.append(
-            [
-                code,
-                index_name,
-                str(metrics.get("date") or "-"),
-                _format_number(metrics.get("pe_ttm")),
-                _format_number(metrics.get("pb")),
-                _format_number(metrics.get("roe"), "%"),
-                _format_number(metrics.get("dividend_yield"), "%"),
-                _format_erp(metrics.get("erp")),
-            ]
-        )
-    if not rows:
+        seen[index_name] = [
+            index_name,
+            _format_number(metrics.get("pe_ttm")),
+            _format_number(metrics.get("pb")),
+            _format_number(metrics.get("roe"), "%"),
+            _format_number(metrics.get("dividend_yield"), "%"),
+            _format_erp(metrics.get("erp")),
+        ]
+    if not seen:
         return None
-    headers = ["基金代码", "跟踪指数", "数据日期", "PE(TTM)", "PB", "ROE", "股息率", "ERP"]
-    return headers, rows
+    headers = ["跟踪指数", "PE(TTM)", "PB", "ROE", "股息率", "ERP"]
+    return headers, list(seen.values())
 
 
 def _valuation_table(
@@ -434,17 +467,11 @@ def _html_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> str:
     )
 
 
-def _reports_html(results: Sequence[Mapping[str, Any]]) -> str:
-    """把每只基金的报告全文渲染成 HTML（`report` 字段本身就是 Markdown）。"""
-    blocks: list[str] = []
-    for result in results:
-        report = str(result.get("report") or "").strip()
-        if not report:
-            continue
-        code = html.escape(str(result.get("fund_code") or ""))
-        blocks.append(f"<h3>{code} 报告全文</h3>")
-        blocks.append(render_markdown(report))
-    return "".join(blocks)
+def _attachment_line(attachment_count: int) -> str:
+    """正文末尾的「详情在附件」声明 —— 省略必须写出来，不能让收件人以为报告只有这几行。"""
+    if attachment_count:
+        return f"完整报告见附件（{attachment_count} 个 .md，含【智识诚实声明】与全部数据）。"
+    return "本次没有可用的报告附件（分析可能未产出报告）。"
 
 
 def _build_html_body(
@@ -457,11 +484,15 @@ def _build_html_body(
     generated_at: str,
     success: int,
     total_seconds: float,
+    attachment_count: int,
 ) -> str:
-    """HTML 正文：摘要表 + （放得下时）渲染后的报告全文。
+    """HTML 正文：今日要点 + 评级一览 + 指数估值 + 失败明细 + 附件说明。
 
-    全文是否进正文只由体积决定，且省略时会在正文里写明 —— 静默省略会让人以为报告只有摘要。
+    **不渲染报告正文** —— 完整报告在 `.md` 附件里。正文只负责回答「今天有什么不同、
+    有没有要注意的」，把几千字的报告塞进来只会让重点被淹没。
     """
+    points = _key_point_lines(results, fund_metrics)
+    items = "".join(f"<li>{html.escape(line)}</li>" for line in points)
     parts: list[str] = [
         f'<div style="font-family:{_FONT_STACK};font-size:14px;color:#222;line-height:1.6">',
         f'<h2 style="margin:0 0 6px">IFA 每日基金分析报告 — {html.escape(analysis_date)}</h2>',
@@ -470,19 +501,11 @@ def _build_html_body(
         '<p style="margin:4px 0 12px;color:#555">'
         f"基金数量: {len(results)} &nbsp; 成功: {success} &nbsp; 失败: {len(results) - success} "
         f"&nbsp; 总耗时: {total_seconds:.1f}s</p>",
-        "<h3>核心参数</h3>",
-        _html_table(*_fund_info_rows(results, fund_snapshots)),
+        "<h3>今日要点</h3>",
+        f"<ul>{items}</ul>",
+        "<h3>评级一览</h3>",
+        _html_table(*_rating_rows(results, fund_snapshots)),
     ]
-
-    stability_lines = _stability_lines(results)
-    if stability_lines:
-        items = "".join(f"<li>{html.escape(line.lstrip('- '))}</li>" for line in stability_lines)
-        parts += [
-            "<h3>评级稳定性</h3>",
-            f"<ul>{items}</ul>",
-            '<p style="color:#777;font-size:12px">'
-            "注: 生效评级须连续多次同向判断才变更（debounce），SELL 等红线评级立即生效。</p>",
-        ]
 
     valuation = _valuation_rows(results, fund_metrics)
     if valuation is not None:
@@ -490,11 +513,9 @@ def _build_html_body(
             "<h3>指数估值</h3>",
             _html_table(*valuation),
             '<p style="color:#777;font-size:12px">'
-            "注: 股息率为该指数自身股息率（中证指数官方指标，总股本口径）；'-' 表示该指数暂无数据。</p>",
+            "注: 股息率为该指数自身股息率（中证指数官方指标，总股本口径）；'-' 表示该指数暂无数据；"
+            "同一指数的多只基金只占一行。</p>",
         ]
-        anchor_note = _valuation_anchor_note(results, fund_metrics)
-        if anchor_note:
-            parts.append(f'<p style="color:#777;font-size:12px">{html.escape(anchor_note)}</p>')
 
     failures = [result for result in results if result.get("error")]
     if failures:
@@ -504,21 +525,11 @@ def _build_html_body(
         )
         parts.append(f"<h3>失败明细</h3><ul>{items}</ul>")
 
-    reports = _reports_html(results)
-    if reports:
-        if sum(len(part) for part in parts) + len(reports) <= MAX_BODY_CHARS:
-            parts += ["<h3>报告全文</h3>", reports]
-        else:
-            parts.append(
-                '<p style="color:#777;font-size:12px">'
-                f"报告全文超过正文上限（{MAX_BODY_CHARS} 字符），已省略；完整内容见 .md 附件。</p>"
-            )
-
     parts.append(
         '<hr style="border:none;border-top:1px solid #ddd;margin:16px 0">'
+        f'<p style="color:#777;font-size:12px">{html.escape(_attachment_line(attachment_count))}</p>'
         f'<p style="color:#777;font-size:12px">本邮件由 IFA 自动生成（模式: {html.escape(mode)}）。'
-        "完整报告（含【智识诚实声明】与全部数据）见 .md 附件；评级与置信度由多 Agent 辩论生成，"
-        "不构成投资建议。</p></div>"
+        "评级与置信度由多 Agent 辩论生成，不构成投资建议。</p></div>"
     )
     return "\n".join(parts)
 
@@ -538,20 +549,24 @@ def build_daily_report_email(
     `{"fund_code", "rating", "rating_raw", "stability", "confidence", "elapsed",
     "error", "report_path", "report"}`（rating 为生效评级，rating_raw 为当日原始判断，
     stability 为 ifa.decisions.StabilityDecision.to_dict()），
-    与 `scripts/daily_analysis.py` 的结果字典一致。两个正文版本都含摘要表与失败明细，
-    区别是 HTML 版还会把 `report` 里的 Markdown 现场渲染成 HTML（体积超上限时显式省略并
-    指向附件）；`report_path` 指定的 `.md` 文件始终是唯一权威版本。
+    与 `scripts/daily_analysis.py` 的结果字典一致。
 
-    fund_snapshots 形如 `{fund_code: {"name", "nav", "nav_date", "change_pct"}}`；
-    fund_metrics 形如 `{fund_code: {"index_name", "date", "pe_ttm", "pb", "roe",
-    "dividend_yield", "erp"}}`，其中 dividend_yield 为该指数自身股息率（中证指数官方）。
-    两者缺失时正文相应退化为「-」或整节省略；PE/PB 都取不到的基金会额外标注「无估值锚」。
+    正文刻意**只放重点**：今日要点、评级一览、指数估值、失败明细；`report`（报告全文）
+    不参与正文，`report_path` 指定的 `.md` 附件是唯一权威版本 —— 想改「正文放多少」
+    改这里，不要让报告全文回到正文里。
+
+    fund_snapshots 形如 `{fund_code: {"name", "nav", "nav_date", "change_pct"}}`（正文只用到
+    name 与 change_pct，净值留给报告）；fund_metrics 形如
+    `{fund_code: {"index_name", "date", "pe_ttm", "pb", "roe", "dividend_yield", "erp"}}`，
+    其中 dividend_yield 为该指数自身股息率（中证指数官方）。两者缺失时正文相应退化为「-」
+    或整节省略；PE/PB 都取不到的基金会额外标注「无估值锚」。
     """
     metrics = fund_metrics or {}
     snapshots = fund_snapshots or {}
     generated_at = generated_at or datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     success = sum(1 for result in results if not result.get("error"))
     total_seconds = sum(float(result.get("elapsed") or 0) for result in results)
+    attachments = [Path(str(result["report_path"])) for result in results if result.get("report_path")]
 
     subject = f"[IFA] {analysis_date} 基金分析报告（{len(results)} 只 / 成功 {success}）"
 
@@ -560,18 +575,12 @@ def build_daily_report_email(
         f"分析模式: {mode}    生成时间: {generated_at}",
         f"基金数量: {len(results)}    成功: {success}    失败: {len(results) - success}    总耗时: {total_seconds:.1f}s",
         "",
-        "== 核心参数 ==",
-        _fund_info_table(results, snapshots),
+        "== 今日要点 ==",
+        *[f"- {line}" for line in _key_point_lines(results, metrics)],
+        "",
+        "== 评级一览 ==",
+        _rating_table(results, snapshots),
     ]
-
-    stability_lines = _stability_lines(results)
-    if stability_lines:
-        parts += [
-            "",
-            "== 评级稳定性 ==",
-            *stability_lines,
-            "注: 生效评级须连续多次同向判断才变更（debounce），SELL 等红线评级立即生效。",
-        ]
 
     valuation = _valuation_table(results, metrics)
     if valuation:
@@ -579,24 +588,20 @@ def build_daily_report_email(
             "",
             "== 指数估值 ==",
             valuation,
-            "注: 股息率为该指数自身股息率（中证指数官方指标，总股本口径）；'-' 表示该指数暂无数据。",
+            "注: 股息率为该指数自身股息率（中证指数官方指标，总股本口径）；'-' 表示该指数暂无数据；"
+            "同一指数的多只基金只占一行。",
         ]
-        anchor_note = _valuation_anchor_note(results, metrics)
-        if anchor_note:
-            parts.append(anchor_note)
 
     failures = [result for result in results if result.get("error")]
     if failures:
         parts += ["", "== 失败明细 =="]
         parts.extend(f"- {result.get('fund_code')}: {result.get('error')}" for result in failures)
 
-    attachments = [Path(str(result["report_path"])) for result in results if result.get("report_path")]
-
     parts += [
         "",
         "--",
-        f"本邮件由 IFA 自动生成（模式: {mode}）。正文为盘后摘要，完整报告（含【智识诚实声明】"
-        "与全部数据）见 .md 附件；评级与置信度由多 Agent 辩论生成，不构成投资建议。",
+        _attachment_line(len(attachments)),
+        f"本邮件由 IFA 自动生成（模式: {mode}）。评级与置信度由多 Agent 辩论生成，不构成投资建议。",
     ]
 
     text_body = "\n".join(parts)
@@ -609,6 +614,7 @@ def build_daily_report_email(
         generated_at=generated_at,
         success=success,
         total_seconds=total_seconds,
+        attachment_count=len(attachments),
     )
     return subject, text_body, html_body, attachments
 

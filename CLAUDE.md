@@ -23,7 +23,7 @@ ifa backtest 510300                      # 买入-持有回测（不经过 LLM�
 ifa tools                                # 列出全部数据工具与参数（39 个，由注册表生成）
 ifa tool get_index_valuation -p index_name=沪深300   # 直接调用一个数据工具
 ifa skill                                # 把内置 skill 安装到用户级目录（任意项目可用）
-python scripts/daily_analysis.py --email  # 批量分析 + 邮件报告（HTML 摘要正文 + .md 附件；cron 定时用；--mode deep_simple 跳过辩论）
+python scripts/daily_analysis.py --email  # 批量分析 + 邮件（正文只放重点，完整报告作 .md 附件；cron 定时用；--mode deep_simple 跳过辩论；--jobs 2/3 并行多只基金）
 python scripts/settle_ratings.py     # 用已有分析日志结算评级（零重跑、不调 LLM；A/B 对照生效 vs 原始评级）
 
 # Web 界面
@@ -36,7 +36,7 @@ uvicorn api.main:app --host 0.0.0.0 --port 8000
 ruff check .          # lint
 ruff format .         # 格式化
 mypy src              # 类型检查
-pytest                # 全部测试（1055 个，覆盖 43 个模块）
+pytest                # 全部测试（1060 个，覆盖 42 个模块）
 pytest tests/test_core.py::TestBacktestEngine::test_max_drawdown   # 运行单个测试
 pytest -x             # 遇到第一个失败即停止
 ```
@@ -102,7 +102,7 @@ CLI / Web / API 三个接口层共用四个函数：
   - 提供方清单是单一事实来源：`src/ifa/providers.py` 的 `PROVIDER_CONFIG`（base_url / api_key_env / 展示名）与 `OPENAI_COMPATIBLE_PROVIDERS`。该模块**零依赖**且位于包顶层，`default_config` 只能从它取提供方信息 —— 若放进 `llm_clients/` 会让 `ifa config` / `search` / `info` 连带拉起 langchain 全栈
   - `custom` 提供方 = 任意 OpenAI 兼容端点（自建网关/内网 one-api）：必须显式提供 `backend_url`（否则构造 LLM 时抛 `ValueError`），模型名不做目录校验，Key 取 `IFA_CUSTOM_API_KEY` 或配置项 `custom_api_key`
   - `opencode` 走 **OpenCode Go** 聚合端点（`https://opencode.ai/inference/go/v1`，订阅制）。该服务要求客户端自报身份并携带稳定会话 ID，故 opencode 提供方会额外注入 `default_headers`：自定义 `User-Agent` + 进程级 `x-opencode-session`（可用 `OPENCODE_SESSION_ID` 环境变量覆盖；一次 `ifa` 运行 = 一个会话）。缺失时服务端按通用 SDK 客户端处理且无法复用提示缓存。思考模式下该网关还要求把历史 assistant 消息的 `reasoning_content` 原样回传（langchain_openai 双向丢弃该字段，故 `NormalizedChatOpenAI` 只对 opencode 打开 `_preserve_reasoning_content`）。
-- **通知层** (`src/ifa/notify/`) — SMTP 邮件通知（`email.py`，**只用标准库** `smtplib` + `email`）：配置缺项抛 `EmailConfigError` 并列出缺项，绝不静默跳过发信；正文是 `multipart/alternative` 双版本 —— `text/html` 版（摘要渲染成真表格 + 报告 Markdown 由 `markdown.py` 现场渲染成 HTML；超 12 万字符时显式省略全文并指向附件）+ `text/plain` 版（等宽对齐摘要，兜底不认 HTML 的客户端），完整报告作为 `.md` 附件。`markdown.py` 是自写的极简渲染器（标题/表格/列表/粗体/分隔线，**先转义再套标记**、链接只放行 http/https/mailto、未知构造降级为段落），不引第三方 `markdown` 依赖；当前唯一调用方是 `scripts/daily_analysis.py --email`
+- **通知层** (`src/ifa/notify/`) — SMTP 邮件通知（`email.py`，**只用标准库** `smtplib` + `email`）：配置缺项抛 `EmailConfigError` 并列出缺项，绝不静默跳过发信；正文是 `multipart/alternative` 双版本，但**只放重点** —— 「今日要点」（评级变动/待确认/负面评级/失败/无估值锚）、「评级一览」（代码/名称/评级/置信度/稳定性短标签/日涨跌）、「指数估值」（按跟踪指数去重）、失败明细；`text/html` 版是手写表格（不引第三方 `markdown`，因为正文里本来就没有 Markdown），`text/plain` 版是等宽对齐的同一份内容。**报告全文不进正文** —— 几千字的报告塞进去会把重点淹没，完整报告（含程序硬注入的【智识诚实声明】）只作为 `.md` 附件，附件数量写在正文末尾。结果字典里的 `report` 字段仍保留（其它出口可能要用），只是邮件不再渲染它
 - **接口层** — `src/ifa/cli/`（Typer，作为 `ifa` 包子模块；`tools_cmd.py` 提供 `tools` / `tool` / `skill` 三个不经过 LLM 的命令）、`web/`（Streamlit 多页应用，含 Plotly 图表）、`api/`（FastAPI 异步任务 + API Key 认证）
 - **内置 skill** (`src/ifa/skills/fund.md`) — 随包分发（`pyproject.toml` 的 `[tool.setuptools.package-data]`），`ifa skill` 装到 `~/.claude/skills/`。文件里的工具表由 `ifa tools --markdown` 在 BEGIN/END 标记之间生成，**不要手写**；`tests/test_skill_doc.py` 校验它覆盖全部工具且不含 `cd` / `python -c`
 - **环境加载** (`src/ifa/env_loader.py`) — `user_config_dir()`（`IFA_CONFIG_DIR` → `%APPDATA%\ifa` → `~/.config/ifa`）与 `load_env_files()`（工作目录向上 6 层 + 用户级 `.env`，`override=False`）。四个入口都用它取代裸 `load_dotenv()`：否则全局安装后从任意目录启动会读不到 Key，报错却是 "Missing credentials"
@@ -164,7 +164,7 @@ CLI / Web / API 三个接口层共用四个函数：
 - 记忆落盘目录：`memory_dir`（默认 `local_data/memory`，随 `IFA_LOCAL_DATA_DIR` 变化；属于 `_PATH_KEYS`，不会被写入用户配置文件）
 - 评级稳定化：`rating_stability_enabled`（默认 `True`）、`rating_stability_confirm_runs`（默认 2）、`rating_stability_history_max_entries`（默认 120）、`rating_history_dir`（路径键，默认 `local_data/ratings`）；生效评级与原始评级同时保留，供结算脚本做 A/B 对照
 - 辩论相关配置：`enable_debate`（开关）、`max_debate_rounds`（研究辩论轮数，默认 1）、`max_risk_discuss_rounds`（风险辩论轮数，默认 2）
-- 延迟预算：`timeout`（quick 档 LLM 超时，默认 120 秒）、`deep_timeout`（deep 档——报告生成/裁决——默认 180 秒）、`llm_max_retries`（重试次数，默认 2，即最多 3 次尝试）。依据：2026-10 实测 510300 的 deep 运行 wall 30.4 分钟、**98.5% 花在等 LLM**，其中多个请求拖到 180 秒超时后重试；但合法成功调用最长也到过 119 秒，所以不能一刀切收紧到 60–90 秒
+- 延迟预算：`timeout`（quick 档 LLM 超时，默认 120 秒）、`deep_timeout`（deep 档——报告生成/裁决——默认 180 秒）、`llm_max_retries`（上层重试次数，默认 2，即最多 3 次尝试）、`llm_sdk_max_retries`（下层 OpenAI SDK 重试，默认 0——两层重试是相乘关系，详见健壮性章节）。依据：2026-10 实测 510300 的 deep 运行 wall 30.4 分钟、**98.5% 花在等 LLM**，其中多个请求拖到 180 秒超时后重试；但合法成功调用最长也到过 119 秒，所以不能一刀切收紧到 60–90 秒
 
 ### 发行（GitHub Release）
 
@@ -190,6 +190,10 @@ CLI / Web / API 三个接口层共用四个函数：
 - **数据源请求必须能超时退出** — AkShare 大量接口直接 `requests.get(url)` 不传 timeout（如 `index_stock_cons_csindex`），上游建连后不再返回字节时整条分析链会无限期挂住（实测 `oss-ch.csindex.com.cn` 挂死 14 分钟：进程存活、CPU≈0、日志停滞、try/except 永不触发）。`src/ifa/dataflows/__init__.py` 导入时安装 `_network_guard`：包装 `requests.sessions.Session.request`，只在调用方未传 timeout（或显式传 None）时补上 `IFA_DATA_SOURCE_TIMEOUT`（默认 30 秒）。**不要改回 `socket.setdefaulttimeout`** —— requests 会把 `timeout=None` 包成 `Timeout(connect=None, read=None)` 并显式 `sock.settimeout(None)`，把 socket 默认值覆盖掉（该实测结论已由 `tests/test_network_guard.py` 固化）。超时的请求仍被 `is_retryable_akshare_error` 视为可重试，单个工具最坏耗时约为 `retries × 超时`
 - **思考模式的 `reasoning_content` 必须回传（只对 opencode 打开）** — OpenCode Go 在思考模式下会以 400 拒绝「历史 assistant 消息缺少 `reasoning_content`」的请求（原文 `The reasoning_content in the thinking mode must be passed back to the API`），而 `langchain_openai` 的 `_convert_message_to_dict` / `_convert_dict_to_message` 在两个方向上都丢弃该字段。`NormalizedChatOpenAI` 覆写 `_create_chat_result`（把响应里的 reasoning_content 存进 `additional_kwargs`）与 `_get_request_payload`（请求时按索引回填），开关由 `OpenAIClient.get_llm()` 仅在 `provider == "opencode"` 时打开。**不要全局打开**：DeepSeek 官方 API 的规则相反，回传会 400。该故障是**间歇性**的（是否进思考模式由上游按请求决定），不要用「复跑一次成功」判定已修好
 - **超时与重试必须分档，且默认值要能被配置覆盖** — quick 档 120 秒 / deep 档 180 秒（`src/ifa/common.py` 的 `build_advisor()` 给 deep 客户端单独注入 `deep_timeout`），`llm_max_retries` 默认 2。所有默认值集中在 `src/ifa/default_config.py` 的 `DEFAULT_LLM_TIMEOUT` / `DEFAULT_DEEP_TIMEOUT` / `DEFAULT_LLM_MAX_RETRIES`，不要在各处硬编码；`invoke_llm_safely()` 的 `retries` 默认 `None` 表示「读配置」，显式传参仍然优先（`_resolve_retries()`）
+- **重试只能有一层** — OpenAI SDK 的 `ChatOpenAI(max_retries=…)` 在未显式传参时等价于 SDK 默认 2 次，与 `invoke_llm_safely()` 的 2 次指数退避是**相乘**关系：一个挂死请求最坏 3×3=9 次尝试（120 秒超时下 18 分钟），单只基金的时间预算被一次抖动吃光。`llm_sdk_max_retries` 默认 **0**（`get_provider_kwargs()` 显式传 `max_retries=0`，`OpenAIClient.get_llm()` 再 `setdefault` 兜底），要恢复 SDK 重试用 `IFA_LLM_SDK_MAX_RETRIES` / `ifa config llm_sdk_max_retries 2`
+- **中间产物的长度就是延迟** — 一次 deep 分析单只基金的耗时 ≈ 生成的 completion token 数 ÷ 生成速度：实测 110020 单次运行生成 31.7k token（Fund Analyst 13.4k、Bull 4.5k、Bear 5.4k、RM 2.8k、报告 5.5k）≈ 411 秒。辩论发言、裁决、分析师中间报告都只是**中间产物**（随后还会被研究经理与报告生成器再总结一次），写长不进入最终报告。因此 prompt 里带硬性长度约束（辩论 ≤350 词、裁决 ≤450/500 词、分析师中间报告 ≤900/700 词、最终报告 ≤1200 词），实测 410.9s → 171.5s、completion token 31.7k → 12.6k，评级不变。**给这些节点加"详细分析"要求前先想清楚它在为谁而写**
+- **慢在哪必须可观测** — `src/ifa/observability/llm_metrics.py` 的 `LLMTimingCallback` 由 `AdvisorGraph.run()` 注入，按 `langgraph_node` 记录每次 chat model 往返的耗时/token/错误，汇总写进 trace JSON（`llm_summary`、`llm_calls`）并在日志打一行 `LLM 耗时[<codes>]: 节点 N 次/X.Xs | ...`。排查「日报要 2000 秒」先看这行，不要先动超时参数
+- **并行分析多只基金时，数据工具缓存要按 key 加锁** — `scripts/daily_analysis.py --jobs N` 用线程池并行（每只基金一个 AdvisorGraph，config 通过 `build_advisor()` 同步进线程自己的 contextvar）。`CachedDataToolExecutor.execute()` 对「同一 (工具, 参数)」持有一把进程级锁后再读缓存/抓取/写缓存：否则 N 个线程会重复抓取 `get_fund_list` 这类全局数据，而缓存写入不是原子操作（先写 payload 再写 manifest），并发写同一目录可能被别的线程读到半个文件
 - **辩论历史必须截断（保留最新发言）** — 每个辩手每轮都要重读整段 history，实测上下文涨到 41414 字符、辩论段独占运行时间的 86%。`truncate_debate_history()`（`src/ifa/agents/utils.py`，上限 `DEBATE_HISTORY_MAX_CHARS = 3000`）从**头部**丢弃并加「[... 较早的辩论发言已省略 ...]」，与 `truncate_report()`（保留头部）方向相反。只在**每轮重读历史**的节点（`researchers/researcher.py`、`risk_mgmt/debator.py`）调用；**state 里必须保留全文**，裁决（Research Manager）与最终报告需要完整记录。风险辩论节点的 `portfolio_advice` / `fund_analysis` 也走 `truncate_report()`（此前是全文直传）
 - **缓存操作异常隔离** — `CachedDataToolExecutor` 的缓存读写和快照保存均有 try/except，磁盘故障时降级为直接执行
 - **vendor fallback 链** — `route_to_vendor()` 对每个供应商用 try/except，失败时自动尝试下一个
@@ -216,5 +220,5 @@ CLI / Web / API 三个接口层共用四个函数：
 - 内部语言为英文（辩论 Agent 始终用英文以确保推理质量），最终输出由配置决定（默认中文）
 - Ruff 规则：忽略 E501（行长度）、F403/F405（星号导入）、E402（模块级导入顺序）
 - `isort.known-first-party`：`["ifa", "api", "web"]`
-- 测试：1055 个测试覆盖 43 个模块（数据层 `test_public_fund_data.py` / `test_index_fund_data.py` / `test_macro_data.py`、图与状态 `test_core.py` / `test_advisor_graph.py`、接口 `test_api_and_thread_safety.py`、回测与验证 `test_backtest_fees.py` / `test_rating_stats.py` / `test_benchmarks.py` / `test_rating_validator.py`、组合 `test_portfolio_weights.py` / `test_portfolio_analytics.py`、通知 `test_notify_email.py` / `test_markdown.py`、决策稳定化 `test_rating_stability.py` / 结算 `test_settlement.py` 等）
+- 测试：1060 个测试覆盖 42 个模块（数据层 `test_public_fund_data.py` / `test_index_fund_data.py` / `test_macro_data.py`、图与状态 `test_core.py` / `test_advisor_graph.py`、接口 `test_api_and_thread_safety.py`、回测与验证 `test_backtest_fees.py` / `test_rating_stats.py` / `test_benchmarks.py` / `test_rating_validator.py`、组合 `test_portfolio_weights.py` / `test_portfolio_analytics.py`、通知 `test_notify_email.py`、决策稳定化 `test_rating_stability.py` / 结算 `test_settlement.py` 等）
 - 优化路线图见 `TODO.md`：第一~三轮（P0–P3 / S1–S7 / R1–R7）已完成；第四轮「判断质量」P-A（评级稳定化）、P-B（评级结算）已完成，P-C/P-D/P-E 待做

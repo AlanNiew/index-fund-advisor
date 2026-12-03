@@ -1,6 +1,7 @@
 """Data Tools 层测试 — Storage 和 Executor。"""
 
 import json
+import threading
 import time
 
 import pandas as pd
@@ -196,6 +197,41 @@ class TestCachedDataToolExecutor:
         result = executor.execute("test_tool", snapshot=snapshot)
         assert result.snapshot_path is not None
 
+    def test_concurrent_same_key_executes_handler_once(self, tmp_path):
+        """并发请求同一 (工具, 参数) 只执行一次。
+
+        场景：`daily_analysis.py --jobs N` 并行分析多只基金时，它们会同时请求
+        get_fund_list 这类全局数据。没有按 key 的锁，N 个线程会各自抓一遍，
+        且缓存的 payload/manifest 是两次独立写入，并发下可能读到半个文件。
+        """
+        calls: list[int] = []
+        calls_lock = threading.Lock()
+
+        def handler():
+            with calls_lock:
+                calls.append(1)
+            time.sleep(0.15)  # 拉长执行窗口，让并发线程真正撞在一起
+            return "shared"
+
+        executor = self._make_registry_with_tool(tmp_path, handler)
+        results: list = []
+        results_lock = threading.Lock()
+
+        def run():
+            result = executor.execute("test_tool")
+            with results_lock:
+                results.append(result)
+
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+
+        assert len(results) == 4
+        assert all(result.value == "shared" for result in results)
+        assert len(calls) == 1, f"handler 应只执行一次，实际 {len(calls)} 次"
+
 
 class TestTextPayloadNewline:
     """文本载荷换行回归 —— 缓存不得改动被缓存字符串的内容。
@@ -221,9 +257,7 @@ class TestTextPayloadNewline:
         assert "\n\n" not in cached, "缓存往返注入了空行"
         # 仅允许换行符风格差异（\r\n → \n），内容行数必须一致
         assert cached == original.replace("\r\n", "\n")
-        assert [line for line in cached.splitlines() if line] == [
-            line for line in original.splitlines() if line
-        ]
+        assert [line for line in cached.splitlines() if line] == [line for line in original.splitlines() if line]
 
     def test_text_with_blank_lines_preserved(self, store):
         """原本就含空行的文本必须原样保留（不能把空行也压掉）。"""

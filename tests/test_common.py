@@ -68,6 +68,20 @@ class TestGetProviderKwargs:
         kwargs = get_provider_kwargs({})
         assert kwargs == {}
 
+    def test_sdk_retries_not_injected_by_default(self):
+        """未配置 llm_sdk_max_retries 时不注入 max_retries。
+
+        注入 None 会被 ChatOpenAI 当作「用 SDK 默认值」（2 次），与上层重试相乘；
+        真正关掉必须显式传 0（由 OpenAIClient.get_llm() 的 setdefault 兜底）。
+        """
+        kwargs = get_provider_kwargs({"llm_provider": "opencode"})
+        assert "max_retries" not in kwargs
+
+    def test_sdk_retries_passthrough(self):
+        """配置了 llm_sdk_max_retries 就原样透传。"""
+        config = {"llm_provider": "opencode", "llm_sdk_max_retries": 0}
+        assert get_provider_kwargs(config)["max_retries"] == 0
+
 
 # ════════════════════════════════════════════
 #  build_state

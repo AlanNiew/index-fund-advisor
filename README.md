@@ -576,7 +576,7 @@ python scripts/settle_ratings.py --since 2026-09-01 --modes deep --json
 
 ## 每日邮件报告（cron 定时）
 
-`scripts/daily_analysis.py` 批量分析一组基金，并把**摘要正文（HTML + 纯文本两个版本）+ 完整报告的 `.md` 附件**发到邮箱。邮件是 `multipart/alternative`：HTML 版把摘要渲染成真表格、并把报告 Markdown 现场渲染成 HTML（邮件客户端不渲染 Markdown，这一步必须由发送方做）；纯文本版是等宽对齐的同一份摘要，给不认 HTML 的客户端兜底。它是按无人值守的定时任务写的：非交易日直接跳过、失败非零退出、配置缺项报错而不是静默不发。
+`scripts/daily_analysis.py` 批量分析一组基金，并把**重点正文（HTML + 纯文本两个版本）+ 完整报告的 `.md` 附件**发到邮箱。正文刻意只放「一眼要看的」内容：**今日要点**（评级变动 / 待确认 / 负面评级 / 失败 / 无估值锚）、**评级一览**、**指数估值**、失败明细；**报告全文不进正文**，详情只看附件。邮件是 `multipart/alternative`：HTML 版渲染成真表格，纯文本版是等宽对齐的同一份内容。它是按无人值守的定时任务写的：非交易日直接跳过、失败非零退出、配置缺项报错而不是静默不发。
 
 ```bash
 python scripts/daily_analysis.py --email                                  # 分析前一交易日 + 发信（默认基金列表）
@@ -590,14 +590,21 @@ python scripts/daily_analysis.py --date 2026-10-13 --force --email        # 指�
 | `--date` | **前一交易日** | 分析日期（`YYYY-MM-DD`）；不带该参数时自动取前一交易日 |
 | `--mode` | `deep` | `deep`（含辩论）或 `deep_simple`（不辩论，快得多） |
 | `--force` | 关 | 跳过交易日检查，非交易日也跑 |
-| `--email` | 关 | 跑完把摘要正文（HTML + 纯文本：核心参数表 + 指数估值表 + 渲染后的报告全文）+ 完整报告 `.md` 附件发到配置的邮箱 |
+| `--email` | 关 | 跑完把重点正文（HTML + 纯文本：今日要点 + 评级一览 + 指数估值 + 失败明细）+ 完整报告 `.md` 附件发到配置的邮箱 |
+| `--jobs` | `1` | 同时分析的基金数。每多并发一只约多占 500MB 内存；`2`~`3` 可把墙钟时间压到 1/2~1/3。见下文「为什么慢、慢在哪」 |
 
 - **退出码**：任一基金分析失败、或邮件发送失败 → `1`；否则 `0`（含「非交易日跳过」）。
 - **非交易日**：不加 `--force` 时，**今天**不是交易日就直接跳过分析**且不发邮件**，退出码 `0`（休市不是故障）。
 - **分析日期**：不带 `--date` 时分析**前一交易日** —— 早上跑批时当天还没收盘，能拿到的完整数据属于前一交易日（周一 → 上周五，长假后 → 节前最后一个交易日）。交易日历取不到时按失败上报（退出码 `1`），不会静默什么都不做。
 - **配置**：`ifa config smtp_host smtp.qq.com` 等写进用户配置文件，或直接用上表的 `IFA_SMTP_*` / `IFA_EMAIL_TO` 环境变量（服务器上推荐环境变量，密码不落盘）。
-- **发信行为**：同一份内容发两个版本（`multipart/alternative`）——`text/html` 版把摘要渲染成真表格，并把报告 Markdown 现场渲染成 HTML（自写的 `src/ifa/notify/markdown.py`，纯标准库：标题/表格/列表/粗体/分隔线，其余降级为段落；所有文本先转义，链接只放行 http/https/mailto）；`text/plain` 版是等宽对齐的同一份摘要，给不认 HTML 的客户端兜底。两版都含「核心参数」表（基金代码/基金名称/净值(日期)/日涨跌/评级/置信度/稳定性/耗时/状态）+「指数估值」表（跟踪指数/数据日期/PE(TTM)/PB/ROE/股息率/ERP，只覆盖乐咕乐股支持的那 12 个指数，且股息率是「上证A股」全市场参考值而非指数自身值）+ 失败明细。HTML 正文超过 12 万字符时**显式省略报告全文**并写明「见 .md 附件」（绝不静默省略）；完整报告始终作为 `.md` 附件（含程序硬注入的【智识诚实声明】）。
-- **评级稳定性**：邮件「核心参数」表与正文都带「稳定性」列/小节 —— 生效评级与原始评级不同时写明「生效 X（原始 Y）」，并注明「须连续多次同向判断才变更，SELL 等红线评级立即生效」。见下文「评级稳定化（去抖）」；
+- **发信行为**：同一份内容发两个版本（`multipart/alternative`）——`text/html` 版把手写表格渲染成真表格（正文里没有 Markdown，所以不需要 Markdown 渲染器），`text/plain` 版是等宽对齐的同一份内容，给不认 HTML 的客户端兜底。两版都只有四节：
+  - **今日要点**：只列需要人看一眼的东西 —— 评级真的变更了（`确认变更 X→Y` / `红线生效 X→Y`）、原始判断被 debounce 挡下的「待确认 N/M」、负面评级（`SELL` / `UNDERWEIGHT`）、失败基金、以及「无估值锚 / 未识别跟踪指数」。都没有时明确写「本次无评级变动、无失败」，不逐只复述「维持不变」。
+  - **评级一览**：基金代码 / 基金名称 / 评级 / 置信度 / 稳定性（短标签：维持、待确认 1/2、变更 HOLD→BUY）+ 日涨跌。
+  - **指数估值**：跟踪指数 / PE(TTM) / PB / ROE / 股息率 / ERP，**按跟踪指数去重**（几只基金跟同一指数只占一行）；只覆盖乐咕乐股支持的那 12 个指数。
+  - **失败明细**：只在该次有失败时出现。
+
+  报告全文（含程序硬注入的【智识诚实声明】与全部数据）**始终只在 `.md` 附件里**，正文末尾写明「完整报告见附件（N 个 .md）」—— 这行不能省，否则收件人会以为报告只有这几行。
+- **评级稳定性**：邮件「今日要点」与「评级一览」都体现稳定化结果 —— 生效评级与原始评级不同时写明「维持 X（原始 Y，待确认 N/M）」，确认变更/红线生效单独列出。见下文「评级稳定化（去抖）」；
 - **评级结算（可选周任务）**：`settle_ratings.py` 读已有分析日志算事后收益，与每日邮件互不依赖：
 
   ```cron
@@ -608,10 +615,30 @@ python scripts/daily_analysis.py --date 2026-10-13 --force --email        # 指�
 - **服务器 cron**（工作日 08:00，分析前一交易日 —— 前一交易日的净值此时已公布）：
 
 ```cron
-0 8 * * 1-5 cd /home/alan/index-fund-advisor && .venv/bin/python scripts/daily_analysis.py --email >> local_data/daily_analysis.log 2>&1
+0 8 * * 1-5 cd /home/alan/index-fund-advisor && .venv/bin/python scripts/daily_analysis.py --email --jobs 2 >> local_data/daily_analysis.log 2>&1
 ```
 
-> 每只基金串行分析（deep 模式实测峰值内存约 500 MB，辩论段占大头）。内存紧张的机器上建议用 `--mode deep_simple`，或套一层 `systemd-run --scope -p MemoryMax=`。
+> 每只基金默认串行分析（deep 模式实测峰值内存约 500 MB）。`--jobs 2`/`--jobs 3` 让多只基金并行，墙钟时间接近线性下降（单只分析的耗时几乎全是在等 LLM 生成长文本，彼此独立）；2 GB 内存以下的机器请保持 `--jobs 1`，或套一层 `systemd-run --scope -p MemoryMax=`。
+
+### 为什么慢、慢在哪
+
+deep 模式单只基金的耗时 ≈ **LLM 生成的 token 数 ÷ 生成速度**，与取数、缓存基本无关。一次实测（2026-11，110020）的分解：
+
+| 节点 | 调用次数 | 耗时 | 说明 |
+|------|---------|------|------|
+| Fund Analyst | 5~6 | 82~155s | 工具轮次都很快（每次 7s 左右）；**最后一次写中间报告**最慢 |
+| Bull / Bear Researcher | 各 1 | 20~78s | 辩论发言是中间产物，越长越慢 |
+| Research Manager | 1 | 21~58s | 裁决同样是中间产物 |
+| Report Generator | 1 | 24~51s | 最终报告，用户可见 |
+| Index Analyst | 0~N | 视资产类型 | 仅 ETF/指数基金 |
+
+据此做了三件事（都可观测、可回滚）：
+
+1. **给中间产物加长度约束**（辩论发言 ≤350 词、裁决 ≤450 词、分析师中间报告 ≤900 词、最终报告 ≤1200 词）。中间文本随后还会被再总结一次，写长不进入最终报告，只把秒数翻倍。实测单只基金 **410.9s → 171.5s**（completion token 从 31.7k 降到 12.6k），评级结论不变。
+2. **重试只留一层**：OpenAI SDK 自带的 `max_retries`（默认 2 次）会与 `invoke_llm_safely()` 的重试相乘，挂死请求最坏 9 次尝试。现在默认 `llm_sdk_max_retries=0`，重试层只剩带指数退避的那一层，最坏 3 次、可观测。
+3. **按节点计时**：每次运行都会在自己的 trace（`results/traces/<codes>/<request_id>.json`）里写入 `llm_summary` / `llm_calls`，日志里也会打一行 `LLM 耗时[...]`。**下次觉得慢，先看这一行**，不要再凭感觉调超时。
+
+调参入口：`IFA_LLM_SDK_MAX_RETRIES` / `ifa config llm_sdk_max_retries 2`（恢复 SDK 重试）、`IFA_LLM_MAX_RETRIES`（上层重试次数）、`IFA_TIMEOUT` / `IFA_DEEP_TIMEOUT`（两档超时）。
 
 ## 开发
 
@@ -623,7 +650,7 @@ ruff format .
 # 类型检查
 mypy src
 
-# 测试（1055 个测试，覆盖 43 个模块）
+# 测试（1060 个测试，覆盖 42 个模块）
 pytest
 pytest tests/test_core.py::TestBacktestEngine::test_max_drawdown   # 单个测试
 pytest -x                                                          # 遇到第一个失败即停
@@ -687,7 +714,7 @@ index-fund-advisor/
 │   ├── backtest/             # 买入持有回测引擎（含费用建模）+ 评级验证 + 评级结算（settlement.py）
 │   ├── observability/        # per-request tracing
 │   ├── portfolio/            # 风险偏好模型 + 配置策略 + 组合数学分析
-│   ├── notify/               # SMTP 邮件通知 + Markdown→HTML 渲染（纯标准库，摘要正文 + .md 附件）
+│   ├── notify/               # SMTP 邮件通知（纯标准库；重点正文 + .md 报告附件，不渲染报告全文）
 │   ├── mcp/                  # FastMCP server（9 个工具）
 │   ├── cli/                  # Typer CLI 入口（ifa / ifa-web）+ tools_cmd（tool/tools/skill）
 │   ├── skills/               # 内置 skill（fund.md，工具表由 ifa tools --markdown 生成）
@@ -695,7 +722,7 @@ index-fund-advisor/
 │   └── default_config.py     # 默认配置 + 运行时构建
 ├── web/                      # Streamlit 多页应用
 ├── api/                      # FastAPI 异步任务 + 鉴权
-├── tests/                    # 1055 个测试（43 个模块）
+├── tests/                    # 1060 个测试（42 个模块）
 ├── scripts/                  # 每日分析（含 --email 定时邮件报告）+ 评级验证 + 评级结算脚本
 ├── release/                  # 轻量打包脚手架（assemble.py 带闭包自检，未发布到 PyPI）
 ├── pyproject.toml

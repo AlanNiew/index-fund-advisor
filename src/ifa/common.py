@@ -47,6 +47,13 @@ def get_provider_kwargs(config: dict[str, Any]) -> dict[str, Any]:
     if timeout is not None:
         kwargs["timeout"] = timeout
 
+    # 下层 SDK 重试次数：默认 0，让 invoke_llm_safely() 成为唯一重试层。
+    # 不显式传时 openai SDK 会自己重试 2 次，与上层重试相乘（最坏 9 次尝试）。
+    # 显式传 0 才真的关掉；传 None 会被 ChatOpenAI 当作「用 SDK 默认值」。
+    sdk_retries = config.get("llm_sdk_max_retries")
+    if isinstance(sdk_retries, int) and not isinstance(sdk_retries, bool):
+        kwargs["max_retries"] = sdk_retries
+
     return kwargs
 
 
@@ -56,6 +63,15 @@ def build_advisor(config: dict[str, Any] | None = None, **extra_kwargs: Any) -> 
 
     if config is None:
         config = build_runtime_config()
+
+    # 把运行时配置同步进 dataflows 的 contextvar：agents/utils.py 的
+    # invoke_llm_safely()（重试次数）与语言设置都从那里读，而它此前只会拿到
+    # DEFAULT_CONFIG —— 于是 IFA_LLM_MAX_RETRIES / IFA_TIMEOUT 之类的环境变量覆盖
+    # 在「写进配置文件」之外根本不生效。放在这里是因为 CLI / Web / API 都必经
+    # build_advisor()，一处同步即可全部覆盖。
+    from ifa.dataflows.config import set_config
+
+    set_config(config)
 
     provider_kwargs = get_provider_kwargs(config)
     provider_kwargs.update(extra_kwargs)

@@ -365,8 +365,13 @@ def test_send_report_email_wires_body_and_attachment(monkeypatch, script, tmp_pa
     html_part = message.get_body(preferencelist=("html",))
     assert html_part is not None
     sent_html = html_part.get_content()
-    # HTML 正文把报告渲染成标签（声明来自报告正文本身）
-    assert "<h1>报告</h1>" in sent_html
+    # 正文只放重点：报告全文（哪怕附件里有）不进 HTML 正文
+    assert "<h1>报告</h1>" not in sent_html
+    assert "== 评级一览 ==" in sent_body
+    assert "<h3>今日要点</h3>" in sent_html
+    assert "<h3>评级一览</h3>" in sent_html
+    # 附件说明必须写明「完整报告在附件」
+    assert "完整报告见附件（1 个 .md" in sent_html
     assert "【智识诚实声明】" in sent_html
 
 
@@ -412,3 +417,60 @@ def test_analyze_single_fund_falls_back_to_llm_when_state_empty(monkeypatch, scr
     result = script.analyze_single_fund(StubAdvisor(), "510300", "2026-10-13")
 
     assert (result["rating"], result["confidence"]) == ("BUY", "High")
+
+
+class TestParallelJobs:
+    """`--jobs N`：并行分析多只基金（墙钟时间接近线性下降）。
+
+    并行是安全的三个前提，这里各钉一条：每条基金在自己的线程里建 Advisor、
+    结果顺序按输入恢复、worker 内异常不能拖垮整批。
+    """
+
+    def test_jobs_analyzes_all_funds_with_runtime_config(self, monkeypatch, script):
+        _patch_main(monkeypatch, script, trading_day=True)
+        monkeypatch.setattr("ifa.default_config.build_runtime_config", lambda: {"llm_provider": "opencode"})
+
+        seen: list[tuple] = []
+
+        def fake_analyze_one(fund_code, analysis_date, mode, config=None):
+            seen.append((fund_code, analysis_date, mode, config))
+            return _stub_result(fund_code)
+
+        monkeypatch.setattr(script, "_analyze_one", fake_analyze_one)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["daily_analysis.py", "--date", "2026-10-13", "--codes", "510300,159919", "--jobs", "2"],
+        )
+
+        assert script.main() == 0
+        # 每只基金各跑一次，且每个 worker 都拿到同一份运行时配置
+        assert sorted(item[0] for item in seen) == ["159919", "510300"]
+        assert all(item[1] == "2026-10-13" and item[2] == "deep" for item in seen)
+        assert all(item[3] == {"llm_provider": "opencode"} for item in seen)
+
+    def test_jobs_one_keeps_serial_path(self, monkeypatch, script):
+        """默认 jobs=1 走原来的串行路径（复用单个 Advisor）。"""
+        calls = _patch_main(monkeypatch, script, trading_day=True)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["daily_analysis.py", "--date", "2026-10-13", "--codes", "510300,159919"],
+        )
+
+        assert script.main() == 0
+        assert calls["analyze"] == [("510300", "deep"), ("159919", "deep")]
+
+    def test_worker_exception_becomes_error_result(self, monkeypatch, script):
+        """worker 内建 Advisor 失败 → 返回 error 结果，不能向上抛。"""
+
+        def boom(*args, **kwargs):
+            raise RuntimeError("LLM 配置错误")
+
+        monkeypatch.setattr("ifa.common.build_advisor", boom)
+
+        result = script._analyze_one("510300", "2026-10-13", "deep", {})
+
+        assert result["fund_code"] == "510300"
+        assert result["error"] == "LLM 配置错误"
+        assert result["report"] == ""

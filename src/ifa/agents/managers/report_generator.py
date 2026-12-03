@@ -72,6 +72,11 @@ Generate a comprehensive final report in Markdown format with the following stru
 ## 风险提示
 - Important risk factors to consider
 
+Length: keep the entire report under 1200 words (约 1800 个汉字，表格不计入).
+This is the only user-facing artifact, so every sentence must earn its place:
+do not repeat the same finding in several sections, do not paste raw tool output,
+and do not restate the debate transcript verbatim.
+
 ---
 *报告生成日期: {analysis_date}*
 *本报告由 AI 分析生成，仅供参考，不构成投资建议。*

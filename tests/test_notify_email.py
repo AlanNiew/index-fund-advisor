@@ -202,19 +202,21 @@ class TestBuildDailyReportEmail:
         assert "分析模式: deep" in body
         assert "生成时间: 2026-10-13 15:42:00" in body
         assert "总耗时: 12.3s" in body
-        assert "== 核心参数 ==" in body
+        assert "== 今日要点 ==" in body
+        assert "== 评级一览 ==" in body
         assert "沪深300ETF华泰" in body
-        assert "4.3479（10-13）" in body
+        assert "BUY" in body
         assert "-0.42%" in body
         assert "== 指数估值 ==" in body
         assert "PE(TTM)" in body
         assert "ERP" in body
+        assert "完整报告见附件（1 个 .md" in body
         assert "本邮件由 IFA 自动生成" in body
         assert attachments == [report_file]
 
-    def test_plain_text_body_stays_summary_while_html_renders_the_report(self, tmp_path):
-        """纯文本正文只放摘要（原始 Markdown 不进正文）；HTML 正文把报告渲染成标签。"""
-        report_text = "# 报告\n\n正文很长"
+    def test_body_stays_short_and_report_goes_to_attachment(self, tmp_path):
+        """正文只放重点：报告全文（哪怕很短）也不进正文，只在附件里。"""
+        report_text = "# 报告\n\n正文很长" * 200
         report_file = tmp_path / "510300_2026-10-13_deep_abcd1234.md"
         report_file.write_text(report_text, encoding="utf-8")
         results = [
@@ -229,15 +231,19 @@ class TestBuildDailyReportEmail:
             }
         ]
         _subject, body, html_body, attachments = build_daily_report_email(analysis_date="2026-10-13", results=results)
-        assert "# 报告" not in body
+
         assert "正文很长" not in body
-        assert len(body) < 1000
-        assert "<h1>报告</h1>" in html_body
-        assert "正文很长" in html_body
+        assert "正文很长" not in html_body
+        assert "# 报告" not in body
+        assert "完整报告见附件（1 个 .md" in body
+        assert "完整报告见附件（1 个 .md" in html_body
+        # 单只基金的正文是一屏能读完的量级，而不是随报告长度线性增长
+        assert len(body) < 1200
+        assert len(html_body) < 2500
         assert attachments == [report_file]
 
-    def test_html_body_renders_tables_and_escapes_report_text(self):
-        """HTML 正文是真表格；报告里的 HTML 必须转义 —— 邮件客户端按 HTML 解析，不能让数据当标签跑。"""
+    def test_html_body_renders_tables_and_escapes_user_data(self):
+        """HTML 正文是真表格；名称/错误等用户数据必须转义 —— 邮件客户端按 HTML 解析。"""
         results = [
             {
                 "fund_code": "510300",
@@ -249,7 +255,7 @@ class TestBuildDailyReportEmail:
                 "error": "",
             }
         ]
-        _subject, _body, html_body, _attachments = build_daily_report_email(
+        _subject, body, html_body, _attachments = build_daily_report_email(
             analysis_date="2026-10-13",
             results=results,
             fund_metrics={
@@ -264,7 +270,7 @@ class TestBuildDailyReportEmail:
             },
             fund_snapshots={
                 "510300": {
-                    "name": "沪深300ETF华泰",
+                    "name": "<script>alert(2)</script>",
                     "nav": 4.3479,
                     "nav_date": "2026-10-13",
                     "change_pct": -0.42,
@@ -272,27 +278,17 @@ class TestBuildDailyReportEmail:
             },
         )
         assert "<table" in html_body
-        assert "沪深300ETF华泰" in html_body
         assert "PE(TTM)" in html_body
         assert "<script>" not in html_body
         assert "&lt;script&gt;" in html_body
 
-    def test_oversized_report_is_omitted_from_html_with_notice(self):
-        """正文上限是硬约束：超长时显式写明「已省略」，不能让收件人以为报告只有摘要。"""
-        huge_report = "# 报告\n\n" + ("正文很长" * 30) * 1200
+    def test_failed_fund_error_is_escaped_in_html(self):
         results = [
-            {
-                "fund_code": "510300",
-                "rating": "BUY",
-                "confidence": "High",
-                "elapsed": 1.0,
-                "error": "",
-                "report": huge_report,
-            }
+            {"fund_code": "159919", "rating": "N/A", "confidence": "N/A", "elapsed": 0.4, "error": "<b>超时</b>"}
         ]
         _subject, _body, html_body, _attachments = build_daily_report_email(analysis_date="2026-10-13", results=results)
-        assert "已省略" in html_body
-        assert "正文很长" not in html_body
+        assert "<b>超时</b>" not in html_body
+        assert "&lt;b&gt;超时&lt;/b&gt;" in html_body
 
     def test_metrics_columns_absent_without_valuations(self):
         results = [
@@ -309,8 +305,8 @@ class TestBuildDailyReportEmail:
         _subject, body, html_body, attachments = build_daily_report_email(analysis_date="2026-10-13", results=results)
         assert "PE(TTM)" not in body
         assert "== 指数估值 ==" not in body
-        # 没有快照时核心参数表仍然在，只是名称/净值/日涨跌显示 '-'
-        assert "== 核心参数 ==" in body
+        # 没有快照时评级表仍然在，只是名称/日涨跌显示 '-'
+        assert "== 评级一览 ==" in body
         assert "510300" in body
         assert attachments == []
 
@@ -353,6 +349,84 @@ class TestBuildDailyReportEmail:
         table_lines = [line for line in body.splitlines() if "510300" in line or line.startswith("基金代码")]
         assert _display_width("沪深300") == 7
         assert len({_display_width(line) for line in table_lines}) == 1
+
+    def test_valuation_rows_deduplicated_by_index(self):
+        """多只基金跟同一指数时估值数字完全一样，正文里只占一行。"""
+        results = [
+            {"fund_code": "110020", "rating": "BUY", "confidence": "Medium", "elapsed": 1.0, "error": ""},
+            {"fund_code": "510300", "rating": "BUY", "confidence": "Medium", "elapsed": 1.0, "error": ""},
+        ]
+        metrics = {
+            "110020": {"index_name": "沪深300", "pe_ttm": 12.3, "pb": 1.42},
+            "510300": {"index_name": "沪深300", "pe_ttm": 12.3, "pb": 1.42},
+        }
+        _subject, body, _html_body, _attachments = build_daily_report_email(
+            analysis_date="2026-10-13", results=results, fund_metrics=metrics
+        )
+        valuation_section = body.split("== 指数估值 ==", 1)[1]
+        assert valuation_section.count("沪深300") == 1
+
+    def test_key_points_highlight_changes_pending_and_negatives(self):
+        """要点只列需要人看的：评级变更 / 待确认 / 负面评级，而不是逐只复述「维持不变」。"""
+        results = [
+            {
+                "fund_code": "510300",
+                "rating": "BUY",
+                "stability": {
+                    "status": "confirmed",
+                    "label": "确认变更 HOLD→BUY（连续 2 次）",
+                    "effective_rating": "BUY",
+                    "raw_rating": "BUY",
+                },
+                "elapsed": 1.0,
+                "error": "",
+            },
+            {
+                "fund_code": "159919",
+                "rating": "HOLD",
+                "stability": {
+                    "status": "pending",
+                    "label": "维持 HOLD（原始 BUY，待确认 1/2）",
+                    "effective_rating": "HOLD",
+                    "raw_rating": "BUY",
+                },
+                "elapsed": 1.0,
+                "error": "",
+            },
+            {
+                "fund_code": "161725",
+                "rating": "UNDERWEIGHT",
+                "stability": {"status": "unchanged", "label": "维持不变"},
+                "elapsed": 1.0,
+                "error": "",
+            },
+        ]
+        _subject, body, html_body, _attachments = build_daily_report_email(analysis_date="2026-10-13", results=results)
+        assert "评级变动: 510300: 确认变更 HOLD→BUY（连续 2 次）" in body
+        assert "待确认: 159919: 维持 HOLD（原始 BUY，待确认 1/2）" in body
+        assert "负面评级: 161725 UNDERWEIGHT" in body
+        # 「维持不变」的基金不逐条列出来
+        assert "161725: 维持不变" not in body
+        assert "评级变动" in html_body and "待确认" in html_body
+
+    def test_key_points_quiet_when_nothing_changed(self):
+        results = [
+            {
+                "fund_code": "510300",
+                "rating": "BUY",
+                "stability": {"status": "unchanged", "label": "维持不变"},
+                "elapsed": 1.0,
+                "error": "",
+            }
+        ]
+        _subject, body, html_body, _attachments = build_daily_report_email(analysis_date="2026-10-13", results=results)
+        assert "本次无评级变动、无失败。" in body
+        assert "本次无评级变动、无失败。" in html_body
+
+    def test_key_points_mark_first_run(self):
+        results = [{"fund_code": "510300", "rating": "BUY", "stability": {"status": "initial"}, "elapsed": 1.0}]
+        _subject, body, _html_body, _attachments = build_daily_report_email(analysis_date="2026-10-13", results=results)
+        assert "首次记录" in body
 
 
 def _sent_body(message) -> str:

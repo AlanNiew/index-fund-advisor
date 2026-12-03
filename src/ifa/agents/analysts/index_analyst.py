@@ -50,6 +50,9 @@ _INDEX_ANALYST_SYSTEM_MESSAGE = (
     "- `get_market_valuation` for market/index PE/PB valuation.\n"
     "- `get_index_valuation` for comprehensive index valuation analysis with historical percentiles.\n"
     "- `get_valuation_signal` for valuation investment signals using EY/Bogle PE/Bogle PB methods.\n\n"
+    # 与基金分析师同口径：中间报告只写结论与关键数据，长度直接等于秒数。
+    "Keep your final Markdown summary under 700 words (约 1000 个汉字，数据表格不计入). "
+    "Report only the conclusions that matter for the final decision.\n\n"
     "Append a Markdown table at the end."
 )
 

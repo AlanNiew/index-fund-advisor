@@ -3,8 +3,8 @@
 对指定基金列表逐一执行 deep 模式深度分析，保存 Markdown 报告，
 并在控制台打印评级汇总表格。非交易日自动跳过。
 
---email 发出的正文是**盘后摘要**（基金名称/净值(日期)/日涨跌/评级 + 指数估值）：
-HTML 版由 ifa.notify.markdown 现场渲染（客户端不渲染 Markdown），纯文本版是可读摘要；完整报告作为 .md 附件送达。
+--email 发出的正文只放**重点**（今日要点 + 评级一览 + 指数估值 + 失败明细）：
+HTML 与纯文本两个版本，报告全文不进正文，完整报告作为 .md 附件送达。
 
 用法:
     python scripts/daily_analysis.py                 # 分析「前一交易日」（仅交易日运行）
@@ -12,7 +12,7 @@ HTML 版由 ifa.notify.markdown 现场渲染（客户端不渲染 Markdown），
     python scripts/daily_analysis.py --date 2025-04-25  # 指定日期
     python scripts/daily_analysis.py --codes 161725,110020  # 指定基金
     python scripts/daily_analysis.py --mode deep_simple     # 无辩论（快得多）
-    python scripts/daily_analysis.py --email         # 跑完把摘要（HTML + 纯文本）发到邮箱（.md 报告作附件）
+    python scripts/daily_analysis.py --email         # 跑完把重点摘要（HTML + 纯文本）发到邮箱（.md 报告作附件）
 
 退出码（供 cron / systemd 判断是否告警）:
     0  正常（含「非交易日跳过」—— 休市不是故障，不该触发告警）
@@ -292,6 +292,37 @@ def print_valuation_overview(fund_codes: list[str], fund_metrics: dict[str, dict
         print(f"{'=' * 90}\n")
 
 
+def _analyze_one(fund_code: str, analysis_date: str, mode: str, config: dict | None = None) -> dict:
+    """并行 worker：在自己的线程里建 Advisor 并分析单只基金。
+
+    每个 worker 用独立的 AdvisorGraph 实例是刻意的：
+    - LLM 客户端、记忆、评级历史都在线程内创建，不共享可变状态；
+    - build_advisor() 会把运行时配置同步进该线程的 contextvar，
+      否则 worker 线程里的 invoke_llm_safely() 读不到 llm_max_retries 等覆盖项。
+
+    worker 内部异常必须转成 error 结果返回，不能向上抛：一只基金崩溃不该
+    让整批分析（其他基金 + 邮件）一起失败。
+    """
+    from ifa.common import build_advisor
+
+    try:
+        advisor = build_advisor(config)
+        return analyze_single_fund(advisor, fund_code, analysis_date, mode=mode)
+    except Exception as e:  # noqa: BLE001
+        logger.exception("基金 %s 分析线程异常", fund_code)
+        return {
+            "fund_code": fund_code,
+            "rating": "N/A",
+            "rating_raw": "N/A",
+            "stability": {},
+            "confidence": "N/A",
+            "report_path": None,
+            "report": "",
+            "elapsed": 0.0,
+            "error": str(e),
+        }
+
+
 def analyze_single_fund(advisor, fund_code: str, analysis_date: str, mode: str = "deep") -> dict:
     """分析单只基金，返回结果字典（含 report 全文，落盘为邮件附件）。"""
     from ifa.common import build_state, save_report
@@ -538,7 +569,16 @@ def main() -> int:
     parser.add_argument(
         "--email",
         action="store_true",
-        help="分析完成后发送邮件（正文为摘要 + HTML 渲染的报告全文，.md 报告作附件）",
+        help="分析完成后发送邮件（正文只放重点：今日要点 + 评级一览 + 指数估值；.md 报告作附件）",
+    )
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=1,
+        help=(
+            "同时分析的基金数（默认 1 = 串行）。每多并发一只约多占 500MB 内存，"
+            "按服务器内存选 2~3；6 只基金串行 2200 秒时，jobs=2/3 能把墙钟时间压到 1/2~1/3"
+        ),
     )
     args = parser.parse_args()
 
@@ -587,17 +627,36 @@ def main() -> int:
     except Exception as e:
         logger.warning("估值数据获取失败（不影响后续分析）: %s", e)
 
-    # 创建 Advisor（复用同一个实例，共享 LLM 连接和记忆）
-    from ifa.common import build_advisor
+    # 逐只分析：单只 deep 峰值内存约 500MB，默认串行；--jobs>1 时按内存并行。
+    # 墙钟时间主要由「长文本生成的 LLM 往返」决定（辩论/裁决/报告），彼此独立，
+    # 因此并行分析的收益接近线性。
+    jobs = max(1, min(int(args.jobs or 1), max(1, len(fund_codes))))
+    results: list[dict] = []
+    if jobs == 1:
+        # 串行：复用同一个实例，共享 LLM 连接和记忆
+        from ifa.common import build_advisor
 
-    advisor = build_advisor()
+        advisor = build_advisor()
+        for i, code in enumerate(fund_codes, 1):
+            logger.info("[%d/%d] 分析基金 %s ...", i, len(fund_codes), code)
+            results.append(analyze_single_fund(advisor, code.strip(), analysis_date, mode=args.mode))
+    else:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    # 逐只分析（串行：单只峰值内存约 500MB，小内存服务器上并行会 OOM）
-    results = []
-    for i, code in enumerate(fund_codes, 1):
-        logger.info("[%d/%d] 分析基金 %s ...", i, len(fund_codes), code)
-        result = analyze_single_fund(advisor, code.strip(), analysis_date, mode=args.mode)
-        results.append(result)
+        from ifa.default_config import build_runtime_config
+
+        runtime_config = build_runtime_config()
+        logger.info("并行分析 %d 只基金，jobs=%d（峰值内存约 %d MB）", len(fund_codes), jobs, jobs * 500)
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            futures = {
+                pool.submit(_analyze_one, code.strip(), analysis_date, args.mode, runtime_config): code.strip()
+                for code in fund_codes
+            }
+            for future in as_completed(futures):
+                results.append(future.result())
+        # 恢复输入顺序，汇总表/邮件顺序保持稳定
+        order = {code.strip(): index for index, code in enumerate(fund_codes)}
+        results.sort(key=lambda item: order.get(item["fund_code"], 0))
 
     # 打印汇总
     print_summary(results, analysis_date, fund_metrics)

@@ -124,6 +124,52 @@ class TestReport:
         assert "无盘中数据" in body
         assert "参考标的" in body
 
+    def test_html_body_uses_real_table_and_escapes(self, snap):
+        """纯文本靠空格对齐会被比例字体打散，HTML 版必须是真表格。"""
+        rows = [
+            {
+                "code": "161725",
+                "name": "白酒<b>x</b>",
+                "pct": 1.23,
+                "price": 0.588,
+                "asof": "14:30",
+                "label": "场内实时",
+                "kind": "exchange",
+            },
+            {
+                "code": "999999",
+                "name": "无数据",
+                "pct": None,
+                "price": None,
+                "asof": "",
+                "label": "无盘中数据",
+                "kind": "",
+            },
+        ]
+        html_body = snap.build_html_body(rows, datetime(2026, 12, 3, 14, 30))
+        assert "<table" in html_body and "今日涨跌" in html_body
+        assert "<b>" not in html_body and "&lt;b&gt;" in html_body
+        assert "+1.23%" in html_body
+        assert snap._UP_COLOR in html_body  # 涨 = 红
+        assert snap._MUTED_COLOR in html_body  # 缺数据 = 灰
+        assert "不构成投资建议" in html_body
+
+    def test_html_body_marks_decline_green(self, snap):
+        rows = [
+            {
+                "code": "012734",
+                "name": "AI 联接",
+                "pct": -0.42,
+                "price": 1.44,
+                "asof": "14:30",
+                "label": "中证人工智能ETF",
+                "kind": "index",
+            }
+        ]
+        html_body = snap.build_html_body(rows, datetime(2026, 12, 3, 14, 30))
+        assert snap._DOWN_COLOR in html_body
+        assert "本次 1 只基金使用参考口径。" in html_body
+
 
 class TestGuards:
     def test_weekend_is_skipped_without_network(self, snap, monkeypatch):
@@ -147,6 +193,27 @@ class TestGuards:
         monkeypatch.setattr("ifa.default_config.build_runtime_config", lambda: {})
         with pytest.raises(EmailConfigError):
             snap.send_snapshot_email("主题", "正文")
+
+    def test_email_passes_html_body(self, snap, monkeypatch):
+        """HTML 版必须真的传给 send_email，否则 QQ 邮箱又只能看到被压扁的纯文本。"""
+        captured: dict = {}
+
+        def fake_send(subject, body, *, config, attachments=(), html_body=None):
+            captured.update(subject=subject, body=body, html_body=html_body, recipients=config.recipients)
+            return 1
+
+        monkeypatch.setattr(
+            "ifa.default_config.build_runtime_config",
+            lambda: {
+                "smtp_host": "smtp.example.com",
+                "smtp_recipients": ["a@example.com"],
+                "smtp_sender": "a@example.com",
+            },
+        )
+        monkeypatch.setattr("ifa.notify.email.send_email", fake_send)
+        snap.send_snapshot_email("主题", "纯文本", "<table></table>")
+        assert captured["html_body"] == "<table></table>"
+        assert captured["recipients"] == ("a@example.com",)
 
     def test_main_loads_dotenv_before_anything_else(self, snap, monkeypatch):
         """cron 的 CWD 不在仓库根时，必须显式 load_env_files() 才读得到 IFA_SMTP_*。"""

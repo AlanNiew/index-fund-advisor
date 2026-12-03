@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import logging
 import re
@@ -76,6 +77,17 @@ INDEX_PROXIES: dict[str, tuple[str, str, str]] = {
 }
 
 KIND_LABELS = {"exchange": "场内实时", "index": "指数参考", "us": "美股收盘"}
+
+#: 与 notify/email.py 保持一致的字体栈。
+_FONT_STACK = (
+    "-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,'Helvetica Neue',Arial,"
+    "'PingFang SC','Microsoft YaHei',sans-serif"
+)
+
+#: A 股习惯：涨红跌绿（与 notify/email.py 的评级配色无关，这里是涨跌幅）。
+_UP_COLOR = "#d0021b"
+_DOWN_COLOR = "#0a8f3c"
+_MUTED_COLOR = "#888"
 
 _SINA_LINE = re.compile(r'var hq_str_([a-z0-9_]+)="([^"]*)";')
 _TIME_FIELD = re.compile(r"^\d{2}:\d{2}:\d{2}$")
@@ -248,66 +260,126 @@ def _format_pct(value: float | None) -> str:
     return "-" if value is None else f"{value:+.2f}%"
 
 
+DATA_TIME_LINE = "数据时间: A股为盘中实时；QDII 为美股最近一次收盘（14:30 时美股未开盘）"
+NOTE_LINES = (
+    "场内 ETF/LOF 为真实成交价涨跌幅；场外指数联接基金没有官方盘中净值，"
+    "上表取的是其跟踪指数/对应场内 ETF 的实时涨跌（标注「指数参考」），"
+    "与晚间公布的当日净值涨跌幅会有小幅差异，仅供参考。",
+)
+DISCLAIMER = "本邮件由 IFA 自动生成（14:30 盘中快照），不构成投资建议。"
+HEADERS = ("代码", "基金名称", "今日涨跌", "参考标的", "口径", "时间")
+
+
+def _row_cells(row: dict) -> dict:
+    """一行在正文里的展示值 —— 纯文本与 HTML 共用，避免两版口径不一致。"""
+    pct_value = row.get("pct")
+    price = row.get("price")
+    kind = str(row.get("kind") or "")
+    if pct_value is None or price is None:
+        reference = "-"
+    elif kind == "exchange":
+        reference = f"现价 {price:.4f}"
+    else:
+        reference = f"{row.get('label') or ''} {price:.2f}".strip()
+    return {
+        "code": str(row.get("code") or "-"),
+        "name": str(row.get("name") or "-"),
+        "pct": _format_pct(pct_value),
+        "pct_value": pct_value,
+        "reference": reference,
+        "kind": KIND_LABELS.get(kind, str(row.get("label") or "-")),
+        "asof": str(row.get("asof") or "-"),
+    }
+
+
+def _proxy_count(rows: list[dict]) -> int:
+    return sum(1 for row in rows if row.get("pct") is not None and row.get("kind") in {"index", "us"})
+
+
 def build_report(rows: list[dict], now: datetime) -> tuple[str, str]:
     """组装 (主题, 纯文本正文)。
 
-    正文刻意只有一张表 + 两行说明：14:30 是给「要不要动手」用的，不是给复盘用的。
+    纯文本版给不支持 HTML 的客户端兜底（等宽对齐全靠空格，QQ 邮箱这类用比例字体
+    渲染的客户端会散架）；正常客户端走 `build_html_body()` 的真表格。
     """
     subject = f"[IFA] {now:%Y-%m-%d} {now:%H:%M} 盘中涨跌快照（{len(rows)} 只）"
-    headers = ["代码", "基金名称", "今日涨跌", "参考标的", "口径", "时间"]
-    table: list[list[str]] = []
-    for row in rows:
-        pct = _format_pct(row.get("pct"))
-        price = row.get("price")
-        kind = str(row.get("kind") or "")
-        if pct == "-":
-            reference = "-"
-        elif price is None:
-            reference = str(row.get("label") or "-")
-        elif kind == "exchange":
-            reference = f"现价 {price:.4f}"
-        else:
-            reference = f"{row.get('label') or ''} {price:.2f}".strip()
-        table.append(
-            [
-                str(row["code"]),
-                str(row.get("name") or "-"),
-                pct,
-                reference,
-                KIND_LABELS.get(kind, str(row.get("label") or "-")),
-                str(row.get("asof") or "-"),
-            ]
-        )
+    table = [
+        [cells["code"], cells["name"], cells["pct"], cells["reference"], cells["kind"], cells["asof"]]
+        for cells in (_row_cells(row) for row in rows)
+    ]
 
-    widths = [_display_width(header) for header in headers]
+    widths = [_display_width(header) for header in HEADERS]
     for row in table:
         for index, cell in enumerate(row):
             widths[index] = max(widths[index], _display_width(cell))
-    lines = ["  ".join(_pad(header, widths[index]) for index, header in enumerate(headers))]
+    lines = ["  ".join(_pad(header, widths[index]) for index, header in enumerate(HEADERS))]
     lines.append("  ".join("-" * width for width in widths))
     lines.extend("  ".join(_pad(cell, widths[index]) for index, cell in enumerate(row)) for row in table)
 
-    proxy_count = sum(1 for row in rows if row.get("pct") is not None and row.get("kind") in {"index", "us"})
-    body_parts = [
-        f"IFA 盘中涨跌快照 — {now:%Y-%m-%d} {now:%H:%M}",
-        "数据时间: A股为盘中实时；QDII 为美股最近一次收盘（14:30 时美股未开盘）",
-        "",
-        *lines,
-        "",
-        "说明:",
-        "  场内 ETF/LOF 为真实成交价涨跌幅；场外指数联接基金没有官方盘中净值，"
-        "上表取的是其跟踪指数/对应场内 ETF 的实时涨跌（标注「指数参考」），",
-        "  与晚间公布的当日净值涨跌幅会有小幅差异，仅供参考。",
-    ]
-    if proxy_count:
+    body_parts = [f"IFA 盘中涨跌快照 — {now:%Y-%m-%d} {now:%H:%M}", DATA_TIME_LINE, "", *lines, "", "说明:"]
+    body_parts.extend(f"  {note}" for note in NOTE_LINES)
+    if proxy_count := _proxy_count(rows):
         body_parts.append(f"  本次 {proxy_count} 只基金使用参考口径。")
-    body_parts.extend(
+    body_parts.extend(["", DISCLAIMER])
+    return subject, "\n".join(body_parts)
+
+
+def build_html_body(rows: list[dict], now: datetime) -> str:
+    """HTML 正文：真表格 + 涨红跌绿 + 说明。
+
+    邮件客户端用 HTML 而不是纯文本，列宽由表格决定，不会再出现「空格对齐被比例
+    字体吃掉」的问题；表头用 `white-space:nowrap` 防止窄屏折行。
+    """
+
+    def cell(tag: str, text: str, *, align: str = "left", color: str | None = None, mono: bool = False) -> str:
+        styles = ["padding:6px 10px", f"text-align:{align}"]
+        styles.append("white-space:nowrap" if tag == "th" else "border-top:1px solid #eceef1")
+        if tag == "th":
+            styles += ["background:#f4f5f7", "font-weight:600"]
+        if color:
+            styles.append(f"color:{color}")
+        if mono:
+            styles.append("font-family:Consolas,Menlo,monospace")
+        return f'<{tag} style="{";".join(styles)}">{html.escape(text)}</{tag}>'
+
+    head = "".join(cell("th", header, align="right" if header == "今日涨跌" else "left") for header in HEADERS)
+    body_rows: list[str] = []
+    for row in rows:
+        cells = _row_cells(row)
+        pct_value = cells["pct_value"]
+        color = _MUTED_COLOR if pct_value is None else (_UP_COLOR if pct_value >= 0 else _DOWN_COLOR)
+        body_rows.append(
+            "<tr>"
+            + cell("td", cells["code"], mono=True)
+            + cell("td", cells["name"])
+            + cell("td", cells["pct"], align="right", color=color)
+            + cell("td", cells["reference"])
+            + cell("td", cells["kind"])
+            + cell("td", cells["asof"], color=_MUTED_COLOR)
+            + "</tr>"
+        )
+
+    notes = "".join(f"<li>{html.escape(note)}</li>" for note in NOTE_LINES)
+    if proxy_count := _proxy_count(rows):
+        notes += f"<li>本次 {proxy_count} 只基金使用参考口径。</li>"
+    table = (
+        '<table border="0" cellspacing="0" cellpadding="6" '
+        'style="border-collapse:collapse;font-size:13px;margin:8px 0">'
+        f"<thead><tr>{head}</tr></thead><tbody>{''.join(body_rows)}</tbody></table>"
+    )
+    return "\n".join(
         [
-            "",
-            "本邮件由 IFA 自动生成（14:30 盘中快照），不构成投资建议。",
+            f'<div style="font-family:{_FONT_STACK};font-size:14px;color:#222;line-height:1.6">',
+            f'<h2 style="margin:0 0 6px">IFA 盘中涨跌快照 — {now:%Y-%m-%d} {now:%H:%M}</h2>',
+            f'<p style="margin:0 0 4px;color:#666">{html.escape(DATA_TIME_LINE)}</p>',
+            table,
+            '<p style="margin:10px 0 4px;color:#666;font-size:13px">说明:</p>',
+            f'<ul style="margin:0 0 0 -16px;color:#666;font-size:13px">{notes}</ul>',
+            '<hr style="border:none;border-top:1px solid #ddd;margin:14px 0">',
+            f'<p style="margin:0;color:#888;font-size:12px">{html.escape(DISCLAIMER)}</p>',
+            "</div>",
         ]
     )
-    return subject, "\n".join(body_parts)
 
 
 def is_trading_session_today(force: bool = False) -> bool:
@@ -339,7 +411,7 @@ def save_snapshot(body: str, now: datetime) -> Path:
     return path
 
 
-def send_snapshot_email(subject: str, body: str) -> None:
+def send_snapshot_email(subject: str, body: str, html_body: str | None = None) -> None:
     """发送快照邮件；配置缺失或发送失败抛异常（cron 需要非零退出码）。"""
     from ifa.default_config import build_runtime_config
     from ifa.notify.email import EmailConfig, EmailConfigError, send_email
@@ -350,8 +422,13 @@ def send_snapshot_email(subject: str, body: str) -> None:
             "未配置邮件通知：--email 需要 smtp_host / smtp_recipients / smtp_sender"
             "（用 ifa config 写入，或设置 IFA_SMTP_* / IFA_EMAIL_TO 环境变量）。"
         )
-    send_email(subject, body, config=config)
-    logger.info("快照邮件已发送至 %s（正文 %d 字符）", ", ".join(config.recipients), len(body))
+    send_email(subject, body, config=config, html_body=html_body)
+    logger.info(
+        "快照邮件已发送至 %s（纯文本 %d 字符 / HTML %d 字符）",
+        ", ".join(config.recipients),
+        len(body),
+        len(html_body or ""),
+    )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -392,13 +469,14 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     subject, body = build_report(rows, now)
+    html_body = build_html_body(rows, now)
     logger.info("\n%s", body)
     path = save_snapshot(body, now)
     logger.info("快照已落盘: %s", path)
 
     if args.email:
         try:
-            send_snapshot_email(subject, body)
+            send_snapshot_email(subject, body, html_body)
         except Exception as exc:  # noqa: BLE001 - 发信失败必须让 cron 知道
             logger.error("快照邮件发送失败: %s", exc)
             return 1

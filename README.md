@@ -622,7 +622,7 @@ python scripts/daily_analysis.py --date 2026-10-13 --force --email        # 指�
 
 ### 盘中涨跌快照（工作日 14:30）
 
-`scripts/intraday_snapshot.py` 在工作日 14:30 取一次「今日涨跌」，发一封**只有一张表**的短邮件（加 `--email`），同时把同样内容落盘到 `local_data/intraday/<日期>_<时分>.txt` 便于事后核对当时看到的是什么。
+`scripts/intraday_snapshot.py` 在工作日 14:30 取一次「今日涨跌」，发一封**只有一张表**的短邮件（加 `--email`）；邮件是 `multipart/alternative`：HTML 版是真表格（涨红跌绿，QQ/网易/Outlook 都按表格渲染）+ 等宽对齐的纯文本兜底（纯文本版靠空格对齐，用比例字体的客户端会散架，所以 HTML 才是主路径）。同时把同样内容落盘到 `local_data/intraday/<日期>_<时分>.txt` 便于事后核对当时看到的是什么。
 
 ```bash
 python scripts/intraday_snapshot.py --email          # 取行情 + 发邮件
@@ -680,7 +680,7 @@ ruff format .
 # 类型检查
 mypy src
 
-# 测试（1074 个测试，覆盖 43 个模块）
+# 测试（1077 个测试，覆盖 43 个模块）
 pytest
 pytest tests/test_core.py::TestBacktestEngine::test_max_drawdown   # 单个测试
 pytest -x                                                          # 遇到第一个失败即停
@@ -752,7 +752,7 @@ index-fund-advisor/
 │   └── default_config.py     # 默认配置 + 运行时构建
 ├── web/                      # Streamlit 多页应用
 ├── api/                      # FastAPI 异步任务 + 鉴权
-├── tests/                    # 1074 个测试（43 个模块）
+├── tests/                    # 1077 个测试（43 个模块）
 ├── scripts/                  # 每日分析（含 --email 定时邮件报告）+ 评级验证 + 评级结算脚本
 ├── release/                  # 轻量打包脚手架（assemble.py 带闭包自检，未发布到 PyPI）
 ├── pyproject.toml
